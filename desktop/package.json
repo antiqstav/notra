@@ -1,0 +1,12 @@
+{
+  "name": "notra-desktop",
+  "version": "1.0.0",
+  "description": "Notra — Local Student Notes Search Desktop App",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "33.2.1"
+  }
+}
