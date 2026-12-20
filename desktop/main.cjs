@@ -134,18 +134,23 @@ async function waitForBackend(timeoutMs = 35000) {
 }
 
 function ensureLocalPostgres() {
+  const toolsDir = path.join(RUNTIME_ROOT, "runtime");
   const pgCtl = findFirstExisting([
+    path.join(toolsDir, "Postgres.app/Contents/Versions/latest/bin/pg_ctl"),
+    path.join(toolsDir, "Postgres.app/Contents/Versions/19/bin/pg_ctl"),
+    path.join(toolsDir, "Postgres.app/Contents/Versions/18/bin/pg_ctl"),
+    "/Applications/Postgres.app/Contents/Versions/latest/bin/pg_ctl",
+    "/Applications/Postgres.app/Contents/Versions/19/bin/pg_ctl",
+    "/Applications/Postgres.app/Contents/Versions/18/bin/pg_ctl",
     "/opt/homebrew/opt/postgresql@18/bin/pg_ctl",
     "/usr/local/opt/postgresql@18/bin/pg_ctl",
   ]);
-  const pgIsReady = findFirstExisting([
-    "/opt/homebrew/opt/postgresql@18/bin/pg_isready",
-    "/usr/local/opt/postgresql@18/bin/pg_isready",
-  ]);
   if (!pgCtl) return;
+  const pgBinDir = path.dirname(pgCtl);
+  const pgIsReady = path.join(pgBinDir, "pg_isready");
 
   // If Postgres is already listening on 5433, nothing to start
-  if (pgIsReady) {
+  if (fs.existsSync(pgIsReady)) {
     try {
       execFileSync(pgIsReady, ["-h", "127.0.0.1", "-p", "5433"], { stdio: "ignore" });
       return;
@@ -178,7 +183,10 @@ function ensureLocalPostgres() {
 }
 
 function ensureLocalOllama() {
+  const toolsDir = path.join(RUNTIME_ROOT, "runtime");
   const ollamaBin = findFirstExisting([
+    path.join(toolsDir, "Ollama.app/Contents/Resources/ollama"),
+    "/Applications/Ollama.app/Contents/Resources/ollama",
     "/opt/homebrew/opt/ollama/bin/ollama",
     "/opt/homebrew/bin/ollama",
     "/usr/local/bin/ollama",
@@ -306,7 +314,7 @@ function runBootstrapInApp() {
   setupProc.stdout.on("data", handleChunk);
   setupProc.stderr.on("data", handleChunk);
 
-  setupProc.on("close", (code) => {
+  setupProc.on("exit", (code) => {
     setupProc = null;
     if (code === 0 && isRuntimeConfigured()) {
       transitionToApp();

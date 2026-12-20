@@ -159,7 +159,7 @@
       font-size: 0.96rem;
       font-weight: 700;
       cursor: pointer;
-      transition: background 0.15s ease, transform 0.12s ease;
+      transition: background 0.15s ease;
     }
     button.primary:hover:not(:disabled) { background: #34d399; }
     button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -219,14 +219,14 @@
         <div class="mark">N<span>.</span></div>
         <div>
           <h1>Welcome to Notra</h1>
-          <p class="sub">One-time local setup — your notes & AI tutor stay 100% private on this Mac.</p>
+          <p class="sub">One-time automatic setup — no Terminal, no password, no accounts. Everything runs privately on your Mac.</p>
         </div>
       </div>
 
       <div class="steps">
-        <div class="step" id="step-1"><span class="dot"></span><span>Install local database & AI tools</span></div>
-        <div class="step" id="step-2"><span class="dot"></span><span>Create your private notes workspace</span></div>
-        <div class="step" id="step-3"><span class="dot"></span><span>Set up offline search, OCR & math verifier</span></div>
+        <div class="step" id="step-1"><span class="dot"></span><span>Set up private local notes database</span></div>
+        <div class="step" id="step-2"><span class="dot"></span><span>Install offline search, OCR &amp; math verifier</span></div>
+        <div class="step" id="step-3"><span class="dot"></span><span>Set up local AI runtime</span></div>
         <div class="step" id="step-4"><span class="dot"></span><span>Download local AI study tutor (~1.9 GB)</span></div>
       </div>
 
@@ -242,7 +242,7 @@
 
       <div class="actions">
         <button class="primary" id="start-btn" type="button">Set Up Notra</button>
-        <div class="note" id="hint-note">Takes about 2–4 minutes once. No account or cloud API needed.</div>
+        <div class="note">Takes about 2–4 minutes once. Afterward, Notra works 100% offline.</div>
         <button class="log-toggle" id="log-toggle" type="button" style="display:none">Show setup details</button>
         <div class="log-box" id="log-box"></div>
       </div>
@@ -251,7 +251,6 @@
 
   <script>
     const startBtn = document.getElementById("start-btn");
-    const hintNote = document.getElementById("hint-note");
     const progressWrap = document.getElementById("progress-wrap");
     const statusText = document.getElementById("status-text");
     const pctText = document.getElementById("pct-text");
@@ -259,8 +258,6 @@
     const errorBox = document.getElementById("error-box");
     const logToggle = document.getElementById("log-toggle");
     const logBox = document.getElementById("log-box");
-
-    let hasBrew = true;
 
     function markStep(num, label) {
       for (let i = 1; i <= 4; i++) {
@@ -285,15 +282,6 @@
     });
 
     if (window.notraSetup) {
-      window.notraSetup.checkEnv().then((env) => {
-        hasBrew = Boolean(env && env.hasBrew);
-        if (!hasBrew) {
-          startBtn.textContent = "Install Mac Tools & Set Up Notra";
-          hintNote.textContent =
-            "A guided Terminal window will open so macOS can install Homebrew cleanly (it may ask for your Mac password once). Notra will launch automatically when finished.";
-        }
-      });
-
       window.notraSetup.onEvent((ev) => {
         if (ev.type === "step") {
           progressWrap.classList.add("visible");
@@ -325,16 +313,10 @@
       startBtn.addEventListener("click", () => {
         errorBox.classList.remove("visible");
         startBtn.disabled = true;
+        startBtn.textContent = "Setting up Notra...";
         progressWrap.classList.add("visible");
-        if (hasBrew) {
-          startBtn.textContent = "Setting up Notra...";
-          markStep(1, "Checking Mac tools & local database...");
-          window.notraSetup.startInApp();
-        } else {
-          startBtn.textContent = "Waiting for guided setup to finish...";
-          markStep(1, "Follow the prompt in the Terminal window — Notra will open automatically when done.");
-          window.notraSetup.startInTerminal();
-        }
+        markStep(1, "Setting up your private local database...");
+        window.notraSetup.startInApp();
       });
     }
   </script>

@@ -8,7 +8,8 @@
   "scripts": {
     "start": "electron .",
     "prebuild:mac": "node scripts/write-config.cjs",
-    "build:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac"
+    "build:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "build:mac:release": "node scripts/write-config.cjs --public && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac"
   },
   "build": {
     "appId": "com.notra.desktop",
@@ -39,8 +40,7 @@
           "!tests",
           "!tests/**",
           "!scripts",
-          "!scripts/**",
-          "!app/ocr/notra-vision-ocr"
+          "!scripts/**"
         ]
       },
       {

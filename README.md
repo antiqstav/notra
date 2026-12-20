@@ -2,27 +2,20 @@
 
 **Your private, 100% local AI study app for Mac.**
 
-Add lecture notes all semester, generate professor-faithful **Study Guides**, **1-sheet Cheat Sheets**, and **Mock Exams**, and paste any problem you're stuck on to see where it's explained in your notes—completely offline with **no accounts, no subscriptions, and no API keys**.
+Add lecture notes all semester, generate professor-faithful **Study Guides**, **1-sheet Cheat Sheets**, and **Mock Exams**, and paste any problem you're stuck on to see where it's explained in your notes—completely offline with **no Terminal, no accounts, no subscriptions, and no API keys**.
 
 ---
 
-## Install Notra on Mac (1 Step)
+## Download Notra for Mac
 
-Open **Terminal** on your Mac (press `⌘ Space`, type `Terminal`, press **Enter**), paste this single line, and press **Enter**:
+### 👉 [**Download Notra-1.0.0-arm64.dmg**](https://github.com/antiqstav/notra/releases/latest/download/Notra-1.0.0-arm64.dmg)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/antiqstav/notra/main/install.sh | bash
-```
+**Zero Terminal commands required:**
+1. Open the downloaded **`Notra-1.0.0-arm64.dmg`** and drag **Notra** into **Applications**.
+2. Open **Applications**, **right-click Notra → Open** *(macOS asks once since it's a free independent app)*.
+3. Click **Set Up Notra** on the Welcome screen and let it finish (~2–4 minutes once, no password needed).
 
-That's it! The installer automatically sets everything up (including the free local AI tutor) and installs **Notra** straight into your **Applications** folder.
-
-> **Tip:** If your Mac asks for your login password once during setup, type it and press **Enter** (macOS hides the characters while typing—that's normal). Setup takes about 3–5 minutes the very first time, and **Notra** opens automatically when finished. Next time, just press `⌘ Space` and type **`Notra`**.
-
-### Alternative: Shareable `.dmg` App Installer
-If someone sent you **`Notra-1.0.0-arm64.dmg`** directly:
-1. Open the `.dmg` and drag **Notra** into **Applications**.
-2. Open **Notra** (if macOS asks on first open, right-click **Notra** → **Open**).
-3. Click **Set Up Notra** on the Welcome screen—everything sets up automatically inside the app.
+After setup finishes, **Notra** launches automatically and works completely offline from Spotlight (`⌘ Space` → `Notra`).
 
 ---
 
@@ -47,7 +40,7 @@ If someone sent you **`Notra-1.0.0-arm64.dmg`** directly:
 ---
 
 <details>
-<summary><strong>For Developers (Manual Setup & Tests)</strong></summary>
+<summary><strong>For Developers (Source Install & Tests)</strong></summary>
 
 ```bash
 git clone https://github.com/antiqstav/notra.git
@@ -60,6 +53,12 @@ npm --prefix desktop run build:mac
 
 # Run backend unit tests:
 PYTHONPATH=backend backend/.venv/bin/pytest -v backend/tests/
+```
+
+Or run the one-line source installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/antiqstav/notra/main/install.sh | bash
 ```
 
 * Architecture & design decisions: [`docs/DESIGN.md`](docs/DESIGN.md)

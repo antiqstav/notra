@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Notra macOS Self-Bootstrapper
-# Sets up Homebrew packages, isolated local PostgreSQL 18 + pgvector (port 5433),
-# Python 3.12 virtualenv, Apple Vision OCR, and local Ollama (`notra-tutor`).
+# Notra Zero-Terminal, Zero-Homebrew, Zero-Password macOS Self-Bootstrapper
+# Installs everything privately inside ~/Library/Application Support/Notra/:
+#   1. Portable PostgreSQL 19 + pgvector (from Postgres.app if not already present)
+#   2. Standalone Python 3.12 + packages via Astral `uv` (no Homebrew / Xcode needed)
+#   3. Standalone Ollama + `notra-tutor` (Qwen2.5 3B)
 
 RUNTIME_ROOT="${NOTRA_RUNTIME_ROOT:-$HOME/Library/Application Support/Notra}"
 SOURCE_CORE="${NOTRA_SOURCE_CORE:-}"
-INSTALL_BREW=0
+TOOLS_DIR="$RUNTIME_ROOT/runtime"
 
-for arg in "$@"; do
-  case "$arg" in
-    --install-brew) INSTALL_BREW=1 ;;
-    --runtime-root=*) RUNTIME_ROOT="${arg#*=}" ;;
-    --source-core=*) SOURCE_CORE="${arg#*=}" ;;
-  esac
-done
+POSTGRES_DMG_URL="https://github.com/PostgresApp/PostgresApp/releases/download/v3.0/Postgres-3.0-19.dmg"
+OLLAMA_ZIP_URL="https://github.com/ollama/ollama/releases/latest/download/Ollama-darwin.zip"
 
 emit_step() {
   echo "@@STEP:$1:$2@@"
@@ -27,57 +24,59 @@ emit_progress() {
   echo "@@PROGRESS:$1@@"
 }
 
-find_brew() {
-  if [ -x "/opt/homebrew/bin/brew" ]; then
-    echo "/opt/homebrew/bin/brew"
-  elif [ -x "/usr/local/bin/brew" ]; then
-    echo "/usr/local/bin/brew"
-  elif command -v brew >/dev/null 2>&1; then
-    command -v brew
-  else
-    echo ""
-  fi
+find_postgres_bin() {
+  local candidates=(
+    "$TOOLS_DIR/Postgres.app/Contents/Versions/latest/bin"
+    "$TOOLS_DIR/Postgres.app/Contents/Versions/19/bin"
+    "$TOOLS_DIR/Postgres.app/Contents/Versions/18/bin"
+    "/Applications/Postgres.app/Contents/Versions/latest/bin"
+    "/Applications/Postgres.app/Contents/Versions/19/bin"
+    "/Applications/Postgres.app/Contents/Versions/18/bin"
+  )
+  for dir in "${candidates[@]}"; do
+    if [ -x "$dir/pg_ctl" ] && [ -x "$dir/initdb" ] && [ -x "$dir/psql" ]; then
+      echo "$dir"
+      return 0
+    fi
+  done
+  # Also allow Homebrew Postgres 18 if pgvector is already installed alongside it
+  for prefix in "/opt/homebrew" "/usr/local"; do
+    if [ -x "$prefix/opt/postgresql@18/bin/pg_ctl" ] && [ -e "$prefix/share/postgresql@18/extension/vector.control" ]; then
+      echo "$prefix/opt/postgresql@18/bin"
+      return 0
+    fi
+  done
+  echo ""
 }
 
-emit_step 1 "Checking Mac tools & local database..."
-emit_progress 8
-
-BREW_BIN="$(find_brew)"
-if [ -z "$BREW_BIN" ]; then
-  if [ "$INSTALL_BREW" -eq 1 ]; then
-    echo "Installing Homebrew (macOS may ask for your Mac login password once)..."
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    BREW_BIN="$(find_brew)"
+find_ollama_bin() {
+  local candidates=(
+    "$TOOLS_DIR/Ollama.app/Contents/Resources/ollama"
+    "/Applications/Ollama.app/Contents/Resources/ollama"
+    "/opt/homebrew/opt/ollama/bin/ollama"
+    "/opt/homebrew/bin/ollama"
+    "/usr/local/bin/ollama"
+  )
+  for bin in "${candidates[@]}"; do
+    if [ -x "$bin" ]; then
+      echo "$bin"
+      return 0
+    fi
+  done
+  if command -v ollama >/dev/null 2>&1; then
+    command -v ollama
+    return 0
   fi
-fi
-
-if [ -z "$BREW_BIN" ]; then
-  echo "@@ERROR:Homebrew is needed to install Notra's local database and AI engine.@@"
-  exit 2
-fi
-
-BREW_PREFIX="$("$BREW_BIN" --prefix)"
-export PATH="$BREW_PREFIX/bin:$BREW_PREFIX/sbin:$PATH"
-
-install_if_missing() {
-  local pkg="$1"
-  if ! "$BREW_BIN" list "$pkg" >/dev/null 2>&1; then
-    echo "Installing $pkg..."
-    "$BREW_BIN" install "$pkg"
-  fi
+  echo ""
 }
 
-install_if_missing "postgresql@18"
-emit_progress 18
-install_if_missing "pgvector"
-emit_progress 24
-install_if_missing "python@3.12"
-emit_progress 30
-install_if_missing "ollama"
-emit_progress 38
+mkdir -p "$RUNTIME_ROOT/data/pdfs" "$TOOLS_DIR/bin"
 
-emit_step 2 "Setting up your private local workspace..."
-mkdir -p "$RUNTIME_ROOT/data/pdfs"
+# ------------------------------------------------------------------
+# STEP 1: Sync bundled Notra core & set up portable Postgres + pgvector
+# ------------------------------------------------------------------
+emit_step 1 "Setting up your private local database..."
+emit_progress 6
 
 if [ -n "$SOURCE_CORE" ] && [ -d "$SOURCE_CORE/backend" ] && [ "$SOURCE_CORE" != "$RUNTIME_ROOT" ]; then
   echo "Syncing Notra engine files to $RUNTIME_ROOT..."
@@ -97,12 +96,34 @@ OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=notra-tutor
 EOF
 fi
-emit_progress 45
+emit_progress 12
 
-# Initialize and start isolated local PostgreSQL 18 on port 5433
-PG_BIN="$BREW_PREFIX/opt/postgresql@18/bin"
+PG_BIN="$(find_postgres_bin)"
+if [ -z "$PG_BIN" ]; then
+  echo "Downloading portable PostgreSQL + pgvector (~129 MB, one-time)..."
+  TMP_PG_DIR="$(mktemp -d)"
+  PG_DMG="$TMP_PG_DIR/Postgres.dmg"
+  PG_MNT="$TMP_PG_DIR/mnt"
+  mkdir -p "$PG_MNT"
+  curl -fsSL "$POSTGRES_DMG_URL" -o "$PG_DMG"
+  emit_progress 22
+  echo "Extracting portable database..."
+  hdiutil attach "$PG_DMG" -nobrowse -readonly -quiet -mountpoint "$PG_MNT"
+  rm -rf "$TOOLS_DIR/Postgres.app"
+  ditto "$PG_MNT/Postgres.app" "$TOOLS_DIR/Postgres.app"
+  xattr -dr com.apple.quarantine "$TOOLS_DIR/Postgres.app" 2>/dev/null || true
+  hdiutil detach "$PG_MNT" -quiet || true
+  rm -rf "$TMP_PG_DIR"
+  PG_BIN="$(find_postgres_bin)"
+fi
+
+if [ -z "$PG_BIN" ]; then
+  echo "@@ERROR:Could not install local database. Check your internet connection and try again.@@"
+  exit 1
+fi
+emit_progress 28
+
 PGDATA="$RUNTIME_ROOT/pgdata"
-
 if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5433 >/dev/null 2>&1; then
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     echo "Initializing private local notes database..."
@@ -110,8 +131,8 @@ if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5433 >/dev/null 2>&1; then
     "$PG_BIN/initdb" -D "$PGDATA" -U notra --auth=trust --encoding=UTF8 >/dev/null
   fi
   echo "Starting local notes database..."
-  "$PG_BIN/pg_ctl" -D "$PGDATA" -o "-p 5433 -k /tmp" -l "$RUNTIME_ROOT/postgres.log" start >/dev/null
-  for _ in $(seq 1 25); do
+  "$PG_BIN/pg_ctl" -D "$PGDATA" -o "-p 5433 -k /tmp" -l "$RUNTIME_ROOT/postgres.log" start </dev/null >/dev/null 2>&1
+  for _ in $(seq 1 30); do
     if "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5433 >/dev/null 2>&1; then
       break
     fi
@@ -119,7 +140,6 @@ if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5433 >/dev/null 2>&1; then
   done
 fi
 
-# Create notra role (if connecting to pre-existing cluster), DB, and pgvector extension
 if "$PG_BIN/psql" -h 127.0.0.1 -p 5433 -U notra -d postgres -c "SELECT 1;" >/dev/null 2>&1; then
   DB_USER="notra"
 else
@@ -131,40 +151,78 @@ fi
 "$PG_BIN/psql" -h 127.0.0.1 -p 5433 -U "$DB_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='notra'" | grep -q 1 || \
   "$PG_BIN/createdb" -h 127.0.0.1 -p 5433 -U "$DB_USER" -O notra notra >/dev/null
 "$PG_BIN/psql" -h 127.0.0.1 -p 5433 -U "$DB_USER" -d notra -c "CREATE EXTENSION IF NOT EXISTS vector;" >/dev/null
-emit_progress 54
+emit_progress 36
 
-emit_step 3 "Installing local search, OCR & math engine..."
-PYTHON_BIN="$BREW_PREFIX/opt/python@3.12/bin/python3.12"
-if [ ! -x "$PYTHON_BIN" ]; then
-  PYTHON_BIN="$(command -v python3)"
+# ------------------------------------------------------------------
+# STEP 2: Install standalone Python 3.12 + backend dependencies via `uv`
+# ------------------------------------------------------------------
+emit_step 2 "Installing local search, OCR & math engine..."
+
+UV_BIN="$TOOLS_DIR/bin/uv"
+if [ ! -x "$UV_BIN" ]; then
+  if command -v uv >/dev/null 2>&1; then
+    UV_BIN="$(command -v uv)"
+  else
+    echo "Downloading lightweight Python manager (uv)..."
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$TOOLS_DIR/bin" INSTALLER_NO_MODIFY_PATH=1 sh
+    UV_BIN="$TOOLS_DIR/bin/uv"
+  fi
 fi
+emit_progress 44
 
-if [ ! -d "$RUNTIME_ROOT/backend/.venv" ]; then
-  "$PYTHON_BIN" -m venv "$RUNTIME_ROOT/backend/.venv"
+export UV_PYTHON_INSTALL_DIR="$TOOLS_DIR/python"
+if [ ! -x "$RUNTIME_ROOT/backend/.venv/bin/uvicorn" ]; then
+  echo "Setting up standalone Python 3.12 runtime..."
+  "$UV_BIN" venv --python 3.12 --python-preference managed "$RUNTIME_ROOT/backend/.venv"
 fi
+emit_progress 52
 
-"$RUNTIME_ROOT/backend/.venv/bin/pip" install --upgrade pip >/dev/null
-"$RUNTIME_ROOT/backend/.venv/bin/pip" install -r "$RUNTIME_ROOT/backend/requirements.txt"
-emit_progress 72
+echo "Installing Notra AI search & math packages..."
+"$UV_BIN" pip install --python "$RUNTIME_ROOT/backend/.venv/bin/python" -r "$RUNTIME_ROOT/backend/requirements.txt"
+emit_progress 68
 
-if command -v swiftc >/dev/null 2>&1 && [ -f "$RUNTIME_ROOT/backend/app/ocr/vision_ocr.swift" ]; then
+# Ensure Apple Vision OCR helper is executable (bundled pre-compiled, recompile only if missing/incompatible)
+OCR_BIN="$RUNTIME_ROOT/backend/app/ocr/notra-vision-ocr"
+if [ -f "$OCR_BIN" ]; then
+  chmod +x "$OCR_BIN"
+fi
+if [ ! -x "$OCR_BIN" ] && command -v swiftc >/dev/null 2>&1 && [ -f "$RUNTIME_ROOT/backend/app/ocr/vision_ocr.swift" ]; then
   echo "Compiling native macOS Apple Vision OCR..."
-  swiftc -O "$RUNTIME_ROOT/backend/app/ocr/vision_ocr.swift" -o "$RUNTIME_ROOT/backend/app/ocr/notra-vision-ocr" || true
+  swiftc -O "$RUNTIME_ROOT/backend/app/ocr/vision_ocr.swift" -o "$OCR_BIN" || true
 fi
 
-echo "Preparing database tables..."
+echo "Preparing database schema..."
 (cd "$RUNTIME_ROOT/backend" && .venv/bin/alembic upgrade head)
-emit_progress 80
+emit_progress 74
+
+# ------------------------------------------------------------------
+# STEP 3: Install standalone Ollama + download `notra-tutor` (~1.9 GB)
+# ------------------------------------------------------------------
+emit_step 3 "Installing local AI runtime (Ollama)..."
+
+OLLAMA_BIN="$(find_ollama_bin)"
+if [ -z "$OLLAMA_BIN" ]; then
+  echo "Downloading standalone Ollama for Mac..."
+  TMP_OL_DIR="$(mktemp -d)"
+  curl -fsSL "$OLLAMA_ZIP_URL" -o "$TMP_OL_DIR/Ollama-darwin.zip"
+  rm -rf "$TOOLS_DIR/Ollama.app"
+  ditto -xk "$TMP_OL_DIR/Ollama-darwin.zip" "$TOOLS_DIR"
+  xattr -dr com.apple.quarantine "$TOOLS_DIR/Ollama.app" 2>/dev/null || true
+  rm -rf "$TMP_OL_DIR"
+  OLLAMA_BIN="$(find_ollama_bin)"
+fi
+
+if [ -z "$OLLAMA_BIN" ]; then
+  echo "@@ERROR:Could not install local Ollama runtime. Check your internet connection and try again.@@"
+  exit 1
+fi
+emit_progress 82
 
 emit_step 4 "Downloading local AI study tutor (~1.9 GB, one-time)..."
-OLLAMA_BIN="$BREW_PREFIX/opt/ollama/bin/ollama"
-if [ ! -x "$OLLAMA_BIN" ]; then
-  OLLAMA_BIN="$(command -v ollama)"
-fi
 
 if ! curl -sf http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-  OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 nohup "$OLLAMA_BIN" serve > "$RUNTIME_ROOT/ollama.log" 2>&1 &
-  for _ in $(seq 1 30); do
+  OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 nohup "$OLLAMA_BIN" serve </dev/null > "$RUNTIME_ROOT/ollama.log" 2>&1 &
+  for _ in $(seq 1 35); do
     if curl -sf http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
       break
     fi
@@ -173,9 +231,9 @@ if ! curl -sf http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
 fi
 
 "$OLLAMA_BIN" pull qwen2.5:3b
-emit_progress 94
+emit_progress 95
 "$OLLAMA_BIN" create notra-tutor -f "$RUNTIME_ROOT/backend/llm/Modelfile"
-emit_progress 98
+emit_progress 99
 
 echo "1.0.0" > "$RUNTIME_ROOT/.setup-complete"
 emit_progress 100
