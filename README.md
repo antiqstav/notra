@@ -36,7 +36,7 @@ Notra runs **100% locally on your laptop**—no cloud bills, no external AI API 
 **Prerequisites:** Python 3.12+, Node.js 20+, and PostgreSQL with `pgvector` (on macOS: `brew install postgresql@18 pgvector`).
 
 ```bash
-git clone <your-repo-url> notra
+git clone https://github.com/antiqstav/notra.git
 cd notra
 chmod +x setup.sh
 ./setup.sh
