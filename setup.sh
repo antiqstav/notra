@@ -40,10 +40,17 @@ npm --prefix frontend run build
 echo "==> Installing Electron desktop shell..."
 npm --prefix desktop install
 
+# 6. Build local Ollama tutor model if Ollama is installed & running
+if command -v ollama >/dev/null 2>&1; then
+  echo "==> Configuring local notra-tutor model in Ollama..."
+  ollama pull qwen2.5:3b || true
+  ollama create notra-tutor -f backend/llm/Modelfile || true
+fi
+
 chmod +x "Launch Notra.command"
 
 echo ""
-echo "Notra setup complete! Launch the desktop app with:"
+echo "Notra setup complete! Build the standalone macOS Notra.app with:"
+echo "  npm --prefix desktop run build:mac"
+echo "Or launch directly with:"
 echo "  ./Launch Notra.command"
-echo "or:"
-echo "  npm --prefix desktop start"

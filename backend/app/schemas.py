@@ -66,6 +66,10 @@ class DocumentUploadResponse(BaseModel):
     generation_id: uuid.UUID
 
 
+class DocumentRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+
+
 class PageWarningResponse(BaseModel):
     page_index: int
     page_number: int
@@ -140,6 +144,44 @@ class SearchResponse(BaseModel):
     cache_hit: bool = False
     timings_ms: PipelineTimingsMs | None = None
     debug_metadata: dict | None = None
+
+
+class TutorSearchRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    student_answer: str | None = Field(default=None, max_length=4000)
+    course_ids: list[uuid.UUID] | None = None
+    limit: int = Field(default=3, ge=1, le=5)
+
+
+class TutorSearchResponse(BaseModel):
+    question: str
+    results: list[SearchResultItem]
+    answer: str | None = None
+    student_answer_feedback: str | None = None
+    model_used: str | None = None
+    vision_used: bool = False
+    verified_math: str | None = None
+    tutor_warning: str | None = None
+
+
+class FollowupTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=8000)
+
+
+class FollowupSourceRef(BaseModel):
+    document_id: uuid.UUID
+    document_version_id: uuid.UUID
+    generation_id: uuid.UUID
+    document_title: str
+    page_index: int
+    page_number: int
+
+
+class TutorFollowupRequest(BaseModel):
+    followup_question: str = Field(min_length=1, max_length=2000)
+    history: list[FollowupTurn] = Field(default_factory=list, max_length=12)
+    sources: list[FollowupSourceRef] = Field(default_factory=list, max_length=5)
 
 
 class HealthResponse(BaseModel):

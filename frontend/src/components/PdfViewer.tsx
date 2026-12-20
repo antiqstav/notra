@@ -1,7 +1,6 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
-import { buildPdfFileUrl, getRelatedPages, getVersionPages } from "../api/client";
-import { ExtractedPageContent, RelatedPageItem } from "../types";
+import { buildPdfFileUrl } from "../api/client";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -9,14 +8,13 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 export interface ViewerTarget {
-  documentId: string;
-  documentVersionId: string;
+  documentId?: string;
+  documentVersionId?: string;
+  directUrl?: string;
+  downloadUrl?: string;
   documentTitle: string;
-  sourceFormat?: string;
   pageNumber: number;
   pageLabel: string | null;
-  excerpt: string;
-  headingContext: string | null;
   highlightQuery?: string;
 }
 
@@ -72,16 +70,13 @@ function PdfPageCanvas({
     if (forceRender) setShouldRender(true);
   }, [forceRender]);
 
-  // Lazy-render when page approaches the viewport (supports 400+ page textbooks smoothly)
   useEffect(() => {
     const el = slotRef.current;
     if (!el || !scrollContainer) return;
     const obs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setShouldRender(true);
-          }
+          if (entry.isIntersecting) setShouldRender(true);
         }
       },
       { root: scrollContainer, rootMargin: "900px 0px 900px 0px", threshold: 0.01 }
@@ -119,14 +114,16 @@ function PdfPageCanvas({
       const textContent = await page.getTextContent();
       if (cancelled) return;
 
-      // 1. Draw emerald highlight rectangles for matched query / Cmd+F term
       if (highlightQuery) {
         const terms = extractHighlightTerms(highlightQuery);
         const phrase = highlightQuery.trim().replace(/^"|"$/g, "").trim().toLowerCase();
         if (terms.length > 0 || phrase) {
+          const styles = getComputedStyle(document.documentElement);
+          const fill = styles.getPropertyValue("--highlight-fill").trim() || "rgba(16, 185, 129, 0.34)";
+          const stroke = styles.getPropertyValue("--highlight-stroke").trim() || "rgba(16, 185, 129, 0.75)";
           ctx.save();
-          ctx.fillStyle = "rgba(16, 185, 129, 0.34)";
-          ctx.strokeStyle = "rgba(16, 185, 129, 0.75)";
+          ctx.fillStyle = fill;
+          ctx.strokeStyle = stroke;
           ctx.lineWidth = 1.25;
 
           for (const rawItem of textContent.items) {
@@ -149,7 +146,6 @@ function PdfPageCanvas({
         }
       }
 
-      // 2. Render transparent selectable text layer for drag-select & Cmd+C copy
       if (textLayerRef.current) {
         textLayerRef.current.innerHTML = "";
         textLayerRef.current.style.setProperty("--scale-factor", String(viewport.scale));
@@ -161,7 +157,7 @@ function PdfPageCanvas({
           });
           await textLayerInstance.render();
         } catch {
-          // Ignore cancelled text layer renders on rapid zoom
+          // ignore cancelled render
         }
       }
     });
@@ -182,10 +178,7 @@ function PdfPageCanvas({
         registerPageRef(pageNum, el);
       }}
     >
-      <div
-        className="pdf-page-frame"
-        style={{ width: `${dims.w}px`, minHeight: `${dims.h}px` }}
-      >
+      <div className="pdf-page-frame" style={{ width: `${dims.w}px`, minHeight: `${dims.h}px` }}>
         <canvas ref={canvasRef} />
         <div ref={textLayerRef} className="pdf-text-layer" />
       </div>
@@ -197,152 +190,134 @@ function PdfPageCanvas({
 interface PdfViewerProps {
   target: ViewerTarget | null;
   backLabel?: string;
-  isPinned: boolean;
-  onTogglePinCurrent: (pageNumber: number) => void;
-  onOpenRelated: (item: RelatedPageItem) => void;
   onClose: () => void;
+  onPageChange?: (pageNum: number) => void;
 }
 
 export function PdfViewer({
   target,
   backLabel = "← Back to search",
-  isPinned,
-  onTogglePinCurrent,
-  onOpenRelated,
   onClose,
+  onPageChange,
 }: PdfViewerProps) {
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const naturalWidthRef = useRef<number>(612);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageDims, setPageDims] = useState<{ w: number; h: number }>({ w: 826, h: 1069 });
-  const [textPages, setTextPages] = useState<ExtractedPageContent[]>([]);
-  const [related, setRelated] = useState<RelatedPageItem[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageInput, setPageInput] = useState<string>("1");
+  const [editingPage, setEditingPage] = useState<boolean>(false);
   const [numPages, setNumPages] = useState<number>(0);
   const [scale, setScale] = useState<number>(1.35);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // In-document Find (Cmd + F)
-  const [findOpen, setFindOpen] = useState(false);
-  const [findTerm, setFindTerm] = useState("");
-  const [findMatches, setFindMatches] = useState<number[]>([]);
-  const [findIdx, setFindIdx] = useState(0);
+  const sourceKey = target
+    ? target.directUrl || `${target.documentId}-${target.documentVersionId}`
+    : "";
 
-  const isPdf = !target?.sourceFormat || target.sourceFormat === "pdf";
+  const pdfUrl = target
+    ? target.directUrl ||
+      (target.documentId && target.documentVersionId
+        ? buildPdfFileUrl(target.documentId, target.documentVersionId)
+        : "")
+    : "";
+
+  const downloadHref = target
+    ? target.downloadUrl ||
+      (target.documentId && target.documentVersionId
+        ? buildPdfFileUrl(target.documentId, target.documentVersionId, true)
+        : target.directUrl || "")
+    : "";
 
   const registerPageRef = (pageNum: number, el: HTMLDivElement | null) => {
-    if (el) {
-      pageRefs.current.set(pageNum, el);
-    } else {
-      pageRefs.current.delete(pageNum);
-    }
+    if (el) pageRefs.current.set(pageNum, el);
+    else pageRefs.current.delete(pageNum);
   };
 
-  // Intercept Cmd+F / Ctrl+F while viewer is open for instant in-document find
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        setFindOpen(true);
-        window.setTimeout(() => findInputRef.current?.focus(), 20);
-      } else if (e.key === "Escape" && findOpen) {
-        e.stopPropagation();
-        setFindOpen(false);
-        setFindTerm("");
-        setFindMatches([]);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [findOpen]);
+  const scrollToPage = useCallback(
+    (pageNum: number) => {
+      if (numPages === 0) return;
+      const clamped = Math.min(Math.max(1, pageNum), numPages);
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+      const el = pageRefs.current.get(clamped);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [numPages]
+  );
+
+  const handleFitToWidth = useCallback(() => {
+    const containerW = scrollWrapRef.current?.clientWidth || 900;
+    const natW = naturalWidthRef.current || 612;
+    const fit = Math.min(2.2, Math.max(0.65, +((containerW - 56) / natW).toFixed(2)));
+    setScale(fit);
+  }, []);
 
   useEffect(() => {
-    if (!target) {
+    if (!target || !pdfUrl) {
       setPdfDoc(null);
-      setTextPages([]);
-      setRelated([]);
       return;
     }
     let cancelled = false;
     setLoading(true);
     setError(null);
     setCurrentPage(target.pageNumber);
-    setFindMatches([]);
+    setPageInput(String(target.pageNumber));
     pageRefs.current.clear();
 
-    // Always fetch extracted text pages in background so Cmd+F is instant even on 300-page PDFs
-    getVersionPages(target.documentId, target.documentVersionId)
-      .then((pages) => {
-        if (!cancelled) {
-          setTextPages(pages);
-          if (!isPdf) {
-            setNumPages(pages.length);
-            setLoading(false);
+    const loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
+    loadingTask.promise
+      .then(async (doc) => {
+        if (cancelled) return;
+        let nextScale = 1.35;
+        try {
+          const first = await doc.getPage(1);
+          const unscaled = first.getViewport({ scale: 1 });
+          naturalWidthRef.current = unscaled.width || 612;
+          const containerW = scrollWrapRef.current?.clientWidth || 0;
+          if (containerW > 200 && unscaled.width * nextScale > containerW - 44) {
+            nextScale = Math.min(1.35, Math.max(0.7, +((containerW - 56) / unscaled.width).toFixed(2)));
           }
+          const vp = first.getViewport({ scale: nextScale });
+          if (!cancelled) {
+            setScale(nextScale);
+            setPageDims({ w: Math.round(vp.width), h: Math.round(vp.height) });
+          }
+        } catch {
+          // ignore
         }
+        if (cancelled) return;
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+        setLoading(false);
       })
-      .catch(() => {
-        if (!cancelled && !isPdf) {
-          setError("Failed to load note content.");
-          setLoading(false);
-        }
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err?.message || "Failed to load PDF.");
+        setLoading(false);
       });
 
-    if (isPdf) {
-      const url = buildPdfFileUrl(target.documentId, target.documentVersionId);
-      const loadingTask = pdfjsLib.getDocument({ url });
-      loadingTask.promise
-        .then(async (doc) => {
-          if (cancelled) return;
-          try {
-            const first = await doc.getPage(1);
-            const vp = first.getViewport({ scale });
-            if (!cancelled) setPageDims({ w: Math.round(vp.width), h: Math.round(vp.height) });
-          } catch {
-            // fallback to US Letter default
-          }
-          if (cancelled) return;
-          setPdfDoc(doc);
-          setNumPages(doc.numPages);
-          setLoading(false);
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setError(err?.message || "Failed to load PDF.");
-          setLoading(false);
-        });
+    return () => {
+      cancelled = true;
+      loadingTask.destroy();
+    };
+  }, [sourceKey, pdfUrl]);
 
-      return () => {
-        cancelled = true;
-        loadingTask.destroy();
-      };
-    } else {
-      setPdfDoc(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [target?.documentId, target?.documentVersionId, isPdf]);
-
-  // Smoothly scroll to the cited target page once loaded
   useEffect(() => {
     if (!target || loading || numPages === 0) return;
     const clamped = Math.min(Math.max(1, target.pageNumber), numPages);
     setCurrentPage(clamped);
-
+    setPageInput(String(clamped));
     const timer = window.setTimeout(() => {
       const el = pageRefs.current.get(clamped);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [target?.documentVersionId, target?.pageNumber, loading, numPages]);
+  }, [sourceKey, target?.pageNumber, loading, numPages]);
 
-  // Update active page indicator as user scrolls smoothly through the document
   useEffect(() => {
     const container = scrollWrapRef.current;
     if (!container || numPages === 0) return;
@@ -358,9 +333,7 @@ export function PdfViewer({
             if (!Number.isNaN(num)) bestPage = num;
           }
         }
-        if (bestRatio > 0) {
-          setCurrentPage(bestPage);
-        }
+        if (bestRatio > 0) setCurrentPage(bestPage);
       },
       { root: container, threshold: [0.25, 0.5, 0.75] }
     );
@@ -368,59 +341,24 @@ export function PdfViewer({
     for (const el of pageRefs.current.values()) {
       observer.observe(el);
     }
-
     return () => observer.disconnect();
-  }, [numPages, loading, isPdf]);
+  }, [numPages, loading]);
 
-  // Fetch semantically related pages for the currently visible page
   useEffect(() => {
-    if (!target) return;
-    let cancelled = false;
-    getRelatedPages(target.documentId, target.documentVersionId, Math.max(0, currentPage - 1))
-      .then((items) => {
-        if (!cancelled) setRelated(items);
-      })
-      .catch(() => {
-        if (!cancelled) setRelated([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [target?.documentId, target?.documentVersionId, currentPage]);
-
-  function scrollToPage(pageNum: number) {
-    const el = pageRefs.current.get(pageNum);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      setCurrentPage(pageNum);
+    if (!editingPage) {
+      setPageInput(String(currentPage));
     }
-  }
+    onPageChange?.(currentPage);
+  }, [currentPage, editingPage, onPageChange]);
 
-  function runInDocFind(term: string) {
-    const needle = term.trim().toLowerCase();
-    if (!needle) {
-      setFindMatches([]);
-      setFindIdx(0);
-      return;
-    }
-    const matchedPages = textPages
-      .filter((p) => p.canonical_text.toLowerCase().includes(needle))
-      .map((p) => p.page_number);
-    setFindMatches(matchedPages);
-    setFindIdx(0);
-    if (matchedPages.length > 0) {
-      scrollToPage(matchedPages[0]);
-    }
-  }
-
-  function handleFindSubmit(e: FormEvent) {
+  function handleJumpSubmit(e: FormEvent) {
     e.preventDefault();
-    if (findMatches.length > 0 && findTerm.trim()) {
-      const next = (findIdx + 1) % findMatches.length;
-      setFindIdx(next);
-      scrollToPage(findMatches[next]);
+    const parsed = parseInt(pageInput, 10);
+    setEditingPage(false);
+    if (!Number.isNaN(parsed)) {
+      scrollToPage(parsed);
     } else {
-      runInDocFind(findTerm);
+      setPageInput(String(currentPage));
     }
   }
 
@@ -430,8 +368,6 @@ export function PdfViewer({
     target.pageLabel &&
     target.pageLabel !== String(target.pageNumber) &&
     currentPage === target.pageNumber;
-
-  const activeHighlight = findOpen && findTerm.trim() ? findTerm.trim() : target.highlightQuery;
 
   return (
     <div className="viewer-panel">
@@ -443,127 +379,105 @@ export function PdfViewer({
           <div className="viewer-title-wrap">
             <div className="viewer-title">{target.documentTitle}</div>
             <div className="viewer-meta">
-              {isPdf ? "Page" : target.sourceFormat === "pptx" ? "Slide" : "Section"} {currentPage} of{" "}
-              {numPages || "—"}
-              {labelDiffers ? ` (${target.pageLabel})` : ""}
+              <form className="page-jump-form" onSubmit={handleJumpSubmit}>
+                <button
+                  type="button"
+                  className="page-step-btn"
+                  disabled={numPages === 0 || currentPage <= 1}
+                  onClick={() => scrollToPage(currentPage - 1)}
+                  aria-label="Previous page"
+                  title="Previous page"
+                >
+                  ‹
+                </button>
+                <span>Page</span>
+                <input
+                  className="page-jump-input"
+                  value={pageInput}
+                  onFocus={(e) => {
+                    setEditingPage(true);
+                    e.currentTarget.select();
+                  }}
+                  onChange={(e) => setPageInput(e.target.value.replace(/[^0-9]/g, ""))}
+                  onBlur={() => {
+                    const parsed = parseInt(pageInput, 10);
+                    setEditingPage(false);
+                    if (!Number.isNaN(parsed) && parsed !== currentPage) {
+                      scrollToPage(parsed);
+                    } else {
+                      setPageInput(String(currentPage));
+                    }
+                  }}
+                  aria-label="Jump to page number"
+                  title="Type a page number and press Enter"
+                />
+                <span>
+                  of {numPages || "—"}
+                  {labelDiffers ? ` (${target.pageLabel})` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="page-step-btn"
+                  disabled={numPages === 0 || currentPage >= numPages}
+                  onClick={() => scrollToPage(currentPage + 1)}
+                  aria-label="Next page"
+                  title="Next page"
+                >
+                  ›
+                </button>
+              </form>
             </div>
           </div>
         </div>
         <div className="viewer-controls">
           <button
             type="button"
-            className={`btn-ghost-sm ${findOpen ? "active-ghost" : ""}`}
-            onClick={() => {
-              setFindOpen((v) => !v);
-              window.setTimeout(() => findInputRef.current?.focus(), 20);
-            }}
-            title="Find in document (⌘F)"
+            className="btn-ghost-sm"
+            onClick={() => setScale((s) => Math.max(0.65, +(s - 0.15).toFixed(2)))}
+            aria-label="Zoom out"
           >
-            ⌘F
+            −
           </button>
           <button
             type="button"
-            className={`pin-btn ${isPinned ? "pinned" : ""}`}
-            onClick={() => onTogglePinCurrent(currentPage)}
-            title={isPinned ? "Pinned" : "Pin page"}
+            className="btn-ghost-sm zoom-readout"
+            onClick={() => setScale(1.35)}
+            title="Reset zoom to 135%"
           >
-            {isPinned ? "★ Pinned" : "☆ Pin"}
+            {Math.round(scale * 100)}%
           </button>
-          {isPdf && (
-            <>
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                onClick={() => setScale((s) => Math.max(0.75, +(s - 0.15).toFixed(2)))}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                className="btn-ghost-sm zoom-readout"
-                onClick={() => setScale(1.35)}
-                title="Reset zoom"
-              >
-                {Math.round(scale * 100)}%
-              </button>
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-            </>
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
+            aria-label="Zoom in"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={handleFitToWidth}
+            title="Fit page to window width"
+          >
+            Fit
+          </button>
+          {downloadHref && (
+            <a className="download-link viewer-download-link" href={downloadHref} download>
+              Download
+            </a>
           )}
         </div>
       </div>
 
-      {findOpen && (
-        <form className="in-doc-find-bar" onSubmit={handleFindSubmit}>
-          <input
-            ref={findInputRef}
-            placeholder="Find in this document..."
-            value={findTerm}
-            onChange={(e) => {
-              setFindTerm(e.target.value);
-              runInDocFind(e.target.value);
-            }}
-          />
-          <span className="find-count">
-            {findTerm.trim()
-              ? findMatches.length > 0
-                ? `${findIdx + 1} / ${findMatches.length} pages`
-                : "No matches"
-              : ""}
-          </span>
-          <button
-            type="button"
-            className="btn-ghost-sm"
-            disabled={findMatches.length === 0}
-            onClick={() => {
-              const prev = (findIdx - 1 + findMatches.length) % findMatches.length;
-              setFindIdx(prev);
-              scrollToPage(findMatches[prev]);
-            }}
-          >
-            ‹
-          </button>
-          <button
-            type="button"
-            className="btn-ghost-sm"
-            disabled={findMatches.length === 0}
-            onClick={() => {
-              const next = (findIdx + 1) % findMatches.length;
-              setFindIdx(next);
-              scrollToPage(findMatches[next]);
-            }}
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            className="btn-ghost-sm"
-            onClick={() => {
-              setFindOpen(false);
-              setFindTerm("");
-              setFindMatches([]);
-            }}
-          >
-            ✕
-          </button>
-        </form>
-      )}
-
       <div className="viewer-canvas-wrap" ref={scrollWrapRef}>
-        {loading && <div className="muted">Loading document...</div>}
+        {loading && <div className="muted">Loading PDF...</div>}
         {error && <div className="error-banner">{error}</div>}
-        {isPdf && pdfDoc ? (
+        {pdfDoc && (
           <div className="pdf-scroll-stack">
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
               <PdfPageCanvas
-                key={`${target.documentVersionId}-${pageNum}`}
+                key={`${sourceKey}-${pageNum}`}
                 pdfDoc={pdfDoc}
                 pageNum={pageNum}
                 scale={scale}
@@ -573,57 +487,14 @@ export function PdfViewer({
                   Math.abs(pageNum - target.pageNumber) <= 1 ||
                   Math.abs(pageNum - currentPage) <= 1
                 }
-                highlightQuery={
-                  findOpen && findTerm.trim()
-                    ? findMatches.includes(pageNum)
-                      ? findTerm.trim()
-                      : undefined
-                    : pageNum === target.pageNumber
-                      ? activeHighlight
-                      : undefined
-                }
+                highlightQuery={pageNum === target.pageNumber ? target.highlightQuery : undefined}
                 scrollContainer={scrollWrapRef.current}
                 registerPageRef={registerPageRef}
               />
             ))}
           </div>
-        ) : (
-          <div className="pdf-scroll-stack">
-            {textPages.map((pg) => (
-              <div
-                key={pg.page_index}
-                className="text-slide-sheet"
-                data-page-num={pg.page_number}
-                ref={(el) => registerPageRef(pg.page_number, el)}
-              >
-                <div className="text-slide-label">
-                  {pg.page_label || `Page ${pg.page_number}`}
-                </div>
-                <pre className="text-slide-body">{pg.canonical_text}</pre>
-              </div>
-            ))}
-          </div>
         )}
       </div>
-
-      {related.length > 0 && (
-        <div className="related-strip">
-          <div className="related-strip-title">Related across your notes</div>
-          <div className="related-chips">
-            {related.map((r) => (
-              <button
-                key={`${r.document_version_id}-${r.page_index}`}
-                type="button"
-                className="related-chip"
-                onClick={() => onOpenRelated(r)}
-              >
-                <span className="related-chip-doc">{r.document_title}</span>
-                <span className="related-chip-page">p. {r.page_number}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

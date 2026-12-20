@@ -1,39 +1,56 @@
-import { useCallback, useEffect, useState } from "react";
-import { createBookmark, deleteBookmark, getMe, listBookmarks, listCourses, listDocuments } from "./api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getMe, listCourses, listDocuments } from "./api/client";
 import { CourseNotesetView } from "./components/CourseNotesetView";
 import { PdfViewer, ViewerTarget } from "./components/PdfViewer";
-import { QuickSearchModal } from "./components/QuickSearchModal";
 import { SearchView } from "./components/SearchView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import {
-  BookmarkItem,
-  Course,
-  DocumentItem,
-  RelatedPageItem,
-  SearchResultItem,
-  ThemeId,
-  UserProfile,
-} from "./types";
+import { Course, DocumentItem, SearchResultItem, ThemeId, UserProfile } from "./types";
 
 const THEME_STORAGE_KEY = "notra_theme";
+const CONTRAST_STORAGE_KEY = "notra_high_contrast";
+
+const VALID_THEMES: ReadonlySet<ThemeId> = new Set<ThemeId>([
+  "obsidian",
+  "emerald-night",
+  "sage",
+  "orange",
+  "purple",
+  "blue",
+  "red",
+  "mono",
+  "light",
+]);
+
+interface ToastState {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 export function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [courses, setCourses] = useState<Course[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const [courseSubTabs, setCourseSubTabs] = useState<Record<string, "notes" | "exam">>({});
   const [returnToCourseId, setReturnToCourseId] = useState<string | null>(null);
   const [searchCourseFilter, setSearchCourseFilter] = useState<string>("");
   const [viewerTarget, setViewerTarget] = useState<ViewerTarget | null>(null);
+  const [previousViewer, setPreviousViewer] = useState<{
+    target: ViewerTarget;
+    returnToCourseId: string | null;
+  } | null>(null);
+  const currentViewerPageRef = useRef<number>(1);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const [devMode, setDevMode] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
-    return saved === "obsidian" || saved === "emerald-night" || saved === "light" ? saved : "obsidian";
+    return saved && VALID_THEMES.has(saved) ? saved : "obsidian";
+  });
+  const [highContrast, setHighContrast] = useState<boolean>(() => {
+    return localStorage.getItem(CONTRAST_STORAGE_KEY) === "true";
   });
 
   useEffect(() => {
@@ -41,53 +58,86 @@ export function App() {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 2400);
-  }, []);
+  useEffect(() => {
+    document.documentElement.setAttribute("data-contrast", highContrast ? "high" : "normal");
+    localStorage.setItem(CONTRAST_STORAGE_KEY, String(highContrast));
+  }, [highContrast]);
+
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }) => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({
+        message: msg,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, action ? 5200 : 2800);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!window.notraDesktop?.onDownloadDone) return;
+    const unsubscribe = window.notraDesktop.onDownloadDone(({ filename, savePath }) => {
+      showToast(`Saved ${filename}`, {
+        label: "Show in Finder",
+        onClick: () => {
+          window.notraDesktop?.revealFile?.(savePath);
+          setToast(null);
+        },
+      });
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [showToast]);
 
   const handleCloseViewer = useCallback(() => {
     setViewerTarget(null);
+    setPreviousViewer(null);
     if (returnToCourseId) {
       setActiveCourseId(returnToCourseId);
       setReturnToCourseId(null);
     }
   }, [returnToCourseId]);
 
-  // Global keyboard shortcuts: Cmd+K (quick search), Esc (close modal or return from PDF)
+  const handleReturnToPreviousViewer = useCallback(() => {
+    if (!previousViewer) return;
+    setViewerTarget(previousViewer.target);
+    setReturnToCourseId(previousViewer.returnToCourseId);
+    setPreviousViewer(null);
+  }, [previousViewer]);
+
+  const handleReturnToCourse = useCallback(() => {
+    if (!returnToCourseId) return;
+    setPreviousViewer(null);
+    setViewerTarget(null);
+    setActiveCourseId(returnToCourseId);
+    setReturnToCourseId(null);
+  }, [returnToCourseId]);
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setQuickSearchOpen((v) => !v);
-      } else if (e.key === "Escape") {
-        if (quickSearchOpen) {
-          setQuickSearchOpen(false);
-        } else if (settingsOpen) {
-          setSettingsOpen(false);
-        } else if (viewerTarget) {
-          handleCloseViewer();
-        }
+      if (e.key === "Escape") {
+        if (settingsOpen) setSettingsOpen(false);
+        else if (viewerTarget) handleCloseViewer();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [quickSearchOpen, settingsOpen, viewerTarget, handleCloseViewer]);
+  }, [settingsOpen, viewerTarget, handleCloseViewer]);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [me, c, d, b] = await Promise.all([
-        getMe(),
-        listCourses(),
-        listDocuments(),
-        listBookmarks(),
-      ]);
+      const [me, c, d] = await Promise.all([getMe(), listCourses(), listDocuments()]);
       setUser(me);
       setCourses(c);
       setDocuments(d);
-      setBookmarks(b);
     } catch {
       // Backend may still be starting up
     }
@@ -98,119 +148,59 @@ export function App() {
   }, [refreshAll]);
 
   function handleSelectResult(item: SearchResultItem, query: string) {
+    setPreviousViewer(null);
     setReturnToCourseId(null);
     setActiveCourseId(null);
+    currentViewerPageRef.current = item.page_number;
     setViewerTarget({
       documentId: item.document_id,
       documentVersionId: item.document_version_id,
       documentTitle: item.document_title,
-      sourceFormat: item.source_format || "pdf",
       pageNumber: item.page_number,
       pageLabel: item.page_label,
-      excerpt: item.excerpt,
-      headingContext: item.heading_context,
       highlightQuery: query,
     });
   }
 
   function handleOpenDoc(doc: DocumentItem) {
     if (!doc.active_version_id) return;
+    setPreviousViewer(null);
     setReturnToCourseId(activeCourseId || doc.course_id);
+    currentViewerPageRef.current = 1;
     setViewerTarget({
       documentId: doc.id,
       documentVersionId: doc.active_version_id,
       documentTitle: doc.title,
-      sourceFormat: doc.source_format || "pdf",
       pageNumber: 1,
       pageLabel: null,
-      excerpt: doc.title,
-      headingContext: null,
     });
     setActiveCourseId(null);
   }
 
-  function handleOpenBookmark(bm: BookmarkItem) {
-    setReturnToCourseId(activeCourseId || bm.course_id);
+  function handleOpenDirectPdf(title: string, url: string, courseId: string) {
+    setPreviousViewer(null);
+    setReturnToCourseId(courseId);
+    currentViewerPageRef.current = 1;
     setViewerTarget({
-      documentId: bm.document_id,
-      documentVersionId: bm.document_version_id,
-      documentTitle: bm.document_title,
-      sourceFormat: bm.source_format || "pdf",
-      pageNumber: bm.page_number,
-      pageLabel: bm.page_label,
-      excerpt: bm.excerpt,
-      headingContext: bm.heading_context,
+      directUrl: url,
+      downloadUrl: url,
+      documentTitle: title,
+      pageNumber: 1,
+      pageLabel: null,
     });
     setActiveCourseId(null);
-  }
-
-  function handleOpenRelated(item: RelatedPageItem) {
-    setViewerTarget({
-      documentId: item.document_id,
-      documentVersionId: item.document_version_id,
-      documentTitle: item.document_title,
-      sourceFormat: item.source_format || "pdf",
-      pageNumber: item.page_number,
-      pageLabel: item.page_label,
-      excerpt: item.excerpt,
-      headingContext: item.heading_context,
-    });
-  }
-
-  async function handleTogglePinResult(item: SearchResultItem) {
-    const existing = bookmarks.find(
-      (b) => b.document_version_id === item.document_version_id && b.page_index === item.page_index
-    );
-    if (existing) {
-      await deleteBookmark(existing.id);
-      showToast("Removed from Pinned");
-    } else {
-      await createBookmark({
-        document_id: item.document_id,
-        document_version_id: item.document_version_id,
-        page_index: item.page_index,
-        page_number: item.page_number,
-        page_label: item.page_label,
-        heading_context: item.heading_context,
-        excerpt: item.excerpt,
-      });
-      showToast(`Pinned p. ${item.page_number}`);
-    }
-    await refreshAll();
-  }
-
-  async function handleTogglePinViewer(pageNumber: number) {
-    if (!viewerTarget) return;
-    const pageIndex = Math.max(0, pageNumber - 1);
-    const existing = bookmarks.find(
-      (b) => b.document_version_id === viewerTarget.documentVersionId && b.page_index === pageIndex
-    );
-    if (existing) {
-      await deleteBookmark(existing.id);
-      showToast("Removed from Pinned");
-    } else {
-      await createBookmark({
-        document_id: viewerTarget.documentId,
-        document_version_id: viewerTarget.documentVersionId,
-        page_index: pageIndex,
-        page_number: pageNumber,
-        page_label: viewerTarget.pageLabel,
-        heading_context: viewerTarget.headingContext,
-        excerpt: viewerTarget.excerpt || `${viewerTarget.documentTitle} (p. ${pageNumber})`,
-      });
-      showToast(`Pinned p. ${pageNumber}`);
-    }
-    await refreshAll();
   }
 
   function handleSearchInCourse(courseId: string) {
-    setReturnToCourseId(null);
+    setPreviousViewer(null);
+    setReturnToCourseId(courseId);
     setSearchCourseFilter(courseId);
     setActiveCourseId(null);
     setViewerTarget(null);
   }
 
   function handleGoHomeSearch() {
+    setPreviousViewer(null);
     setReturnToCourseId(null);
     setActiveCourseId(null);
     setViewerTarget(null);
@@ -220,22 +210,13 @@ export function App() {
   const activeCourseDocs = activeCourse
     ? documents.filter((d) => d.course_id === activeCourse.id)
     : [];
-  const activeCourseBookmarks = activeCourse
-    ? bookmarks.filter((b) => b.course_id === activeCourse.id)
-    : [];
-
-  const viewerIsPinned = Boolean(
-    viewerTarget &&
-      bookmarks.some(
-        (b) =>
-          b.document_version_id === viewerTarget.documentVersionId &&
-          b.page_index === Math.max(0, viewerTarget.pageNumber - 1)
-      )
-  );
-
   const returnCourse = returnToCourseId
     ? courses.find((c) => c.id === returnToCourseId) || null
     : null;
+
+  const viewerKey = viewerTarget
+    ? `${viewerTarget.directUrl || viewerTarget.documentVersionId}-${viewerTarget.pageNumber}`
+    : "";
 
   return (
     <div className="app-shell">
@@ -245,6 +226,7 @@ export function App() {
         activeCourseId={activeCourseId}
         onGoHomeSearch={handleGoHomeSearch}
         onSelectCourse={(id) => {
+          setPreviousViewer(null);
           setReturnToCourseId(null);
           setActiveCourseId(id);
           setViewerTarget(null);
@@ -260,11 +242,15 @@ export function App() {
             <CourseNotesetView
               course={activeCourse}
               documents={activeCourseDocs}
-              bookmarks={activeCourseBookmarks}
+              subTab={courseSubTabs[activeCourse.id] || "notes"}
+              onChangeSubTab={(tab) =>
+                setCourseSubTabs((prev) => ({ ...prev, [activeCourse.id]: tab }))
+              }
               onRefresh={refreshAll}
               onOpenDocumentPage={handleOpenDoc}
-              onOpenBookmark={handleOpenBookmark}
+              onOpenDirectPdf={(title, url) => handleOpenDirectPdf(title, url, activeCourse.id)}
               onSearchInCourse={handleSearchInCourse}
+              onNotify={showToast}
             />
           </div>
         )}
@@ -276,47 +262,52 @@ export function App() {
         >
           <SearchView
             courses={courses}
-            documents={documents}
-            bookmarks={bookmarks}
             initialCourseFilter={searchCourseFilter}
-            devMode={devMode}
             onSelectResult={handleSelectResult}
-            onTogglePin={handleTogglePinResult}
             onSearchSubmitted={() => {
-              setReturnToCourseId(null);
-              setViewerTarget(null);
+              if (viewerTarget) {
+                setPreviousViewer({
+                  target: {
+                    ...viewerTarget,
+                    pageNumber: currentViewerPageRef.current || viewerTarget.pageNumber,
+                  },
+                  returnToCourseId,
+                });
+                setViewerTarget(null);
+              }
             }}
             hasViewerOpen={Boolean(viewerTarget)}
+            isHidden={Boolean(activeCourse) || settingsOpen}
+            returnToNoteTitle={previousViewer ? previousViewer.target.documentTitle : null}
+            onReturnToNote={previousViewer ? handleReturnToPreviousViewer : undefined}
+            returnToCourseName={!previousViewer && returnCourse ? returnCourse.name : null}
+            onReturnToCourse={!previousViewer && returnCourse ? handleReturnToCourse : undefined}
           />
           {viewerTarget && (
-            <div key={`${viewerTarget.documentVersionId}-${viewerTarget.pageNumber}`} className="viewer-transition">
+            <div key={viewerKey} className="viewer-transition">
               <PdfViewer
                 target={viewerTarget}
                 backLabel={returnCourse ? `← Back to ${returnCourse.name}` : "← Back to search"}
-                isPinned={viewerIsPinned}
-                onTogglePinCurrent={handleTogglePinViewer}
-                onOpenRelated={handleOpenRelated}
                 onClose={handleCloseViewer}
+                onPageChange={(page) => {
+                  currentViewerPageRef.current = page;
+                }}
               />
             </div>
           )}
         </div>
-
-        <footer className="shortcut-footer">
-          <button type="button" className="shortcut-footer-btn" onClick={() => setQuickSearchOpen(true)}>
-            <kbd className="kbd-hint">⌘K</kbd>
-            <span>Quick search anywhere</span>
-          </button>
-        </footer>
       </main>
 
-      {toast && <div className="toast-pill">{toast}</div>}
-
-      <QuickSearchModal
-        open={quickSearchOpen}
-        onClose={() => setQuickSearchOpen(false)}
-        onSelectResult={handleSelectResult}
-      />
+      {toast && (
+        <div className="toast-pill">
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button type="button" className="toast-action-btn" onClick={toast.onAction}>
+              {toast.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
 
       <SettingsModal
         open={settingsOpen}
@@ -324,8 +315,8 @@ export function App() {
         user={user}
         theme={theme}
         onChangeTheme={setTheme}
-        devMode={devMode}
-        onToggleDevMode={setDevMode}
+        highContrast={highContrast}
+        onToggleHighContrast={() => setHighContrast((v) => !v)}
         courses={courses}
         onRefresh={refreshAll}
         onCourseDeleted={(deletedId) => {

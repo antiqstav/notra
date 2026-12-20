@@ -1,6 +1,12 @@
-import { FormEvent, useState } from "react";
-import { createCourse, deleteCourse } from "../api/client";
-import { Course, ThemeId, UserProfile } from "../types";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import {
+  createCourse,
+  deleteCourse,
+  getAiSettings,
+  pullAiModelStream,
+  selectAiModel,
+} from "../api/client";
+import { AiSettingsStatus, Course, ThemeId, UserProfile } from "../types";
 
 interface SettingsModalProps {
   open: boolean;
@@ -8,20 +14,41 @@ interface SettingsModalProps {
   user: UserProfile | null;
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
-  devMode: boolean;
-  onToggleDevMode: (enabled: boolean) => void;
+  highContrast: boolean;
+  onToggleHighContrast: () => void;
   courses: Course[];
   onRefresh: () => Promise<void>;
   onCourseDeleted: (courseId: string) => void;
 }
 
-type SettingsTab = "profile" | "appearance" | "courses";
+type SettingsTab = "appearance" | "courses" | "storage";
 
-const THEMES: { id: ThemeId; name: string; swatchBg: string; swatchAccent: string }[] = [
-  { id: "obsidian", name: "Obsidian Green", swatchBg: "#07090b", swatchAccent: "#10b981" },
-  { id: "emerald-night", name: "Emerald Night", swatchBg: "#0a1210", swatchAccent: "#34d399" },
-  { id: "light", name: "Paper Light", swatchBg: "#f8faf9", swatchAccent: "#059669" },
+const THEMES: {
+  id: ThemeId;
+  name: string;
+  swatchBg: string;
+  swatchSurface: string;
+  swatchAccent: string;
+}[] = [
+  { id: "obsidian", name: "Obsidian Green", swatchBg: "#050708", swatchSurface: "#0e1317", swatchAccent: "#10b981" },
+  { id: "emerald-night", name: "Emerald Night", swatchBg: "#060d0a", swatchSurface: "#0c1b15", swatchAccent: "#34d399" },
+  { id: "sage", name: "Sage Green", swatchBg: "#070a08", swatchSurface: "#101713", swatchAccent: "#84ae8e" },
+  { id: "orange", name: "Amber Orange", swatchBg: "#090705", swatchSurface: "#16110c", swatchAccent: "#f97316" },
+  { id: "purple", name: "Violet Purple", swatchBg: "#07060b", swatchSurface: "#120f1c", swatchAccent: "#a855f7" },
+  { id: "blue", name: "Cobalt Blue", swatchBg: "#05080d", swatchSurface: "#0d1522", swatchAccent: "#3b82f6" },
+  { id: "red", name: "Crimson Red", swatchBg: "#0a0607", swatchSurface: "#170e10", swatchAccent: "#ef4444" },
+  { id: "mono", name: "White on Black", swatchBg: "#000000", swatchSurface: "#121212", swatchAccent: "#ffffff" },
+  { id: "light", name: "Paper Light", swatchBg: "#f6f8f7", swatchSurface: "#e7efeb", swatchAccent: "#059669" },
 ];
+
+function modelMatches(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase();
+  const y = b.trim().toLowerCase();
+  if (x === y) return true;
+  if (!y.includes(":") && x === `${y}:latest`) return true;
+  if (!x.includes(":") && y === `${x}:latest`) return true;
+  return false;
+}
 
 export function SettingsModal({
   open,
@@ -29,8 +56,8 @@ export function SettingsModal({
   user,
   theme,
   onChangeTheme,
-  devMode,
-  onToggleDevMode,
+  highContrast,
+  onToggleHighContrast,
   courses,
   onRefresh,
   onCourseDeleted,
@@ -40,6 +67,37 @@ export function SettingsModal({
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
   const [courseErr, setCourseErr] = useState<string | null>(null);
+  const [confirmCourseId, setConfirmCourseId] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  // Local AI model switcher state
+  const [aiStatus, setAiStatus] = useState<AiSettingsStatus | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiErr, setAiErr] = useState<string | null>(null);
+  const [switchingModel, setSwitchingModel] = useState<string | null>(null);
+  const [pullingModel, setPullingModel] = useState<string | null>(null);
+  const [pullProgress, setPullProgress] = useState<{ status: string; percent: number | null } | null>(null);
+  const pullAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmCourseId(null);
+      return;
+    }
+    return () => {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || tab !== "storage") return;
+    setAiLoading(true);
+    setAiErr(null);
+    getAiSettings()
+      .then((res) => setAiStatus(res))
+      .catch((err: any) => setAiErr(err.message || "Could not load Local AI settings."))
+      .finally(() => setAiLoading(false));
+  }, [open, tab]);
 
   if (!open) return null;
 
@@ -61,6 +119,16 @@ export function SettingsModal({
   }
 
   async function handleDeleteCourse(course: Course) {
+    if (confirmCourseId !== course.id) {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      setConfirmCourseId(course.id);
+      confirmTimerRef.current = window.setTimeout(() => {
+        setConfirmCourseId((curr) => (curr === course.id ? null : curr));
+        confirmTimerRef.current = null;
+      }, 3500);
+      return;
+    }
+    setConfirmCourseId(null);
     setBusy(true);
     setCourseErr(null);
     try {
@@ -73,6 +141,52 @@ export function SettingsModal({
       setBusy(false);
     }
   }
+
+  async function handleSelectModel(modelId: string) {
+    setSwitchingModel(modelId);
+    setAiErr(null);
+    try {
+      const updated = await selectAiModel(modelId);
+      setAiStatus(updated);
+    } catch (err: any) {
+      setAiErr(err.message || "Could not switch model.");
+    } finally {
+      setSwitchingModel(null);
+    }
+  }
+
+  async function handlePullAndUse(modelId: string) {
+    pullAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    pullAbortRef.current = ctrl;
+
+    setPullingModel(modelId);
+    setPullProgress({ status: "Starting download...", percent: 0 });
+    setAiErr(null);
+    try {
+      const updated = await pullAiModelStream(
+        modelId,
+        (p) => setPullProgress(p),
+        ctrl.signal
+      );
+      setAiStatus(updated);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setAiErr(err.message || `Could not download ${modelId}.`);
+      }
+    } finally {
+      setPullingModel(null);
+      setPullProgress(null);
+      pullAbortRef.current = null;
+    }
+  }
+
+  const extraInstalledModels = (aiStatus?.installed_models || []).filter((m) => {
+    const recIds = (aiStatus?.recommended_models || []).map((r) => r.id);
+    if (recIds.some((id) => modelMatches(m, id))) return false;
+    if (modelMatches(m, "qwen2.5:3b")) return false;
+    return true;
+  });
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -101,10 +215,10 @@ export function SettingsModal({
           </button>
           <button
             type="button"
-            className={tab === "profile" ? "active" : ""}
-            onClick={() => setTab("profile")}
+            className={tab === "storage" ? "active" : ""}
+            onClick={() => setTab("storage")}
           >
-            Storage
+            Local AI
           </button>
         </div>
 
@@ -122,20 +236,31 @@ export function SettingsModal({
                     >
                       <div className="theme-swatch" style={{ background: t.swatchBg }}>
                         <span className="theme-swatch-dot" style={{ background: t.swatchAccent }} />
+                        <span className="theme-swatch-bar" style={{ background: t.swatchSurface }} />
                       </div>
                       <div className="theme-card-name">{t.name}</div>
                     </button>
                   ))}
                 </div>
 
-                <label className="checkbox-inline settings-dev-row">
-                  <input
-                    type="checkbox"
-                    checked={devMode}
-                    onChange={(e) => onToggleDevMode(e.target.checked)}
-                  />
-                  Show developer search metrics
-                </label>
+                <div className="contrast-toggle-row">
+                  <div className="contrast-toggle-info">
+                    <div className="contrast-toggle-title">High Contrast Mode</div>
+                    <div className="contrast-toggle-desc">
+                      Pure black/white surfaces, sharper borders, and stronger focus outlines for any theme.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={highContrast}
+                    className={`toggle-switch ${highContrast ? "on" : ""}`}
+                    onClick={onToggleHighContrast}
+                    aria-label="Toggle High Contrast Mode"
+                  >
+                    <span className="toggle-switch-knob" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -171,14 +296,37 @@ export function SettingsModal({
                           <strong>{c.name}</strong>
                           <span className="pill">{c.code}</span>
                         </div>
-                        <button
-                          type="button"
-                          className="btn-ghost-sm danger-ghost"
-                          disabled={busy}
-                          onClick={() => handleDeleteCourse(c)}
-                        >
-                          Delete
-                        </button>
+                        <div className="table-actions">
+                          {confirmCourseId === c.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-ghost-sm confirm-delete-btn"
+                                disabled={busy}
+                                onClick={() => handleDeleteCourse(c)}
+                              >
+                                Confirm?
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                disabled={busy}
+                                onClick={() => setConfirmCourseId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm danger-ghost"
+                              disabled={busy}
+                              onClick={() => handleDeleteCourse(c)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))
                   )}
@@ -186,7 +334,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {tab === "profile" && (
+            {tab === "storage" && (
               <div className="settings-section">
                 <div className="detail-grid">
                   <div className="detail-row">
@@ -194,13 +342,132 @@ export function SettingsModal({
                     <span className="detail-value">{user?.display_name || "This Mac"}</span>
                   </div>
                   <div className="detail-row">
-                    <span className="detail-label">Storage mode</span>
-                    <span className="detail-value">100% Local (Offline-ready)</span>
+                    <span className="detail-label">Local Ollama</span>
+                    <span className="detail-value ollama-status-val">
+                      <span
+                        className={`status-dot ${aiStatus?.running ? "ready" : "failed"}`}
+                      />
+                      {aiLoading
+                        ? "Checking..."
+                        : aiStatus?.running
+                          ? `Running · ${aiStatus.active_model}`
+                          : "Offline"}
+                    </span>
                   </div>
                   <div className="detail-row">
-                    <span className="detail-label">AI Models</span>
-                    <span className="detail-value">Local CPU (BGE + MiniLM)</span>
+                    <span className="detail-label">Retrieval, OCR & Math</span>
+                    <span className="detail-value">BGE + MiniLM · Apple Vision · SymPy</span>
                   </div>
+                </div>
+
+                {aiErr && <div className="error-banner">{aiErr}</div>}
+
+                <div className="ai-models-section">
+                  <div className="ai-models-heading">Tutor Model</div>
+                  <div className="ai-model-list">
+                    {(aiStatus?.recommended_models || []).map((m) => {
+                      const isActive = Boolean(
+                        aiStatus?.active_model && modelMatches(aiStatus.active_model, m.id)
+                      );
+                      const isPullingThis = pullingModel === m.id;
+                      const isSwitchingThis = switchingModel === m.id;
+                      const anotherBusy = Boolean(
+                        (pullingModel && !isPullingThis) || switchingModel
+                      );
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`ai-model-card ${isActive ? "active" : ""}`}
+                        >
+                          <div className="ai-model-info">
+                            <div className="ai-model-title-row">
+                              <strong>{m.label}</strong>
+                              <span className="pill">{m.size_label}</span>
+                              {m.vision && (
+                                <span className="tutor-badge vision">Vision</span>
+                              )}
+                            </div>
+                            <div className="ai-model-desc">{m.description}</div>
+                            {isPullingThis && pullProgress && (
+                              <div className="ai-pull-progress">
+                                <div className="ai-pull-meta">
+                                  <span>{pullProgress.status}</span>
+                                  {pullProgress.percent !== null && (
+                                    <span>{pullProgress.percent}%</span>
+                                  )}
+                                </div>
+                                <div className="index-progress-track">
+                                  <div
+                                    className="index-progress-fill"
+                                    style={{
+                                      width: `${Math.max(8, pullProgress.percent ?? 15)}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="ai-model-action">
+                            {isActive ? (
+                              <span className="ai-active-pill">Active</span>
+                            ) : m.installed ? (
+                              <button
+                                type="button"
+                                className="btn-primary-sm"
+                                disabled={!aiStatus?.running || anotherBusy}
+                                onClick={() => handleSelectModel(m.id)}
+                              >
+                                {isSwitchingThis ? "Switching..." : "Use"}
+                              </button>
+                            ) : isPullingThis ? (
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                onClick={() => pullAbortRef.current?.abort()}
+                              >
+                                Cancel
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="secondary btn-primary-sm"
+                                disabled={!aiStatus?.running || anotherBusy}
+                                onClick={() => handlePullAndUse(m.id)}
+                              >
+                                Download & Use
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {extraInstalledModels.length > 0 && (
+                    <div className="extra-models-wrap">
+                      <div className="ai-models-subheading">Other installed Ollama models</div>
+                      <div className="extra-model-chips">
+                        {extraInstalledModels.map((name) => {
+                          const isActive = Boolean(
+                            aiStatus?.active_model && modelMatches(aiStatus.active_model, name)
+                          );
+                          return (
+                            <button
+                              key={name}
+                              type="button"
+                              className={`mode-pill ${isActive ? "active" : ""}`}
+                              disabled={Boolean(pullingModel || switchingModel)}
+                              onClick={() => handleSelectModel(name)}
+                            >
+                              {name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

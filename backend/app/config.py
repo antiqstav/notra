@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     reranker_revision: str = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
     reranker_max_tokens: int = 512
 
+    # Local Ollama Tutor LLM (Qwen3-4B custom Modelfile)
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "notra-tutor"
+
     model_device: str = "cpu"
     max_inference_concurrency: int = 2
     preload_models_on_startup: bool = False

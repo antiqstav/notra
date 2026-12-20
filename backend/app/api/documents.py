@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
+import io
+from pathlib import Path
 import uuid
+import zipfile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
@@ -9,9 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
+from app.image_utils import convert_image_bytes_to_pdf, is_image_filename
 from app.models import Chunk, Course, Document, DocumentVersion, IndexGeneration, Job, Page, User
 from app.schemas import (
     DocumentDetailResponse,
+    DocumentRenameRequest,
     DocumentResponse,
     DocumentUploadResponse,
     ExtractedPageContentResponse,
@@ -144,8 +149,16 @@ async def upload_document(
 
     content = await file.read()
     filename = file.filename or "document.pdf"
+    doc_title = (title or Path(filename).stem).strip() or "Untitled Notes"
+
+    if is_image_filename(filename):
+        try:
+            content = convert_image_bytes_to_pdf(content, filename)
+            filename = f"{Path(filename).stem}.pdf"
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
     source_format = _detect_format(filename)
-    doc_title = (title or filename.rsplit(".", 1)[0]).strip() or "Untitled Notes"
 
     doc = Document(user_id=user.id, course_id=course.id, title=doc_title)
     db.add(doc)
@@ -196,6 +209,128 @@ async def upload_document(
         job_id=job.id,
         generation_id=gen.id,
     )
+
+
+@router.post("/upload-zip", status_code=status.HTTP_201_CREATED)
+async def upload_zip_bundle(
+    course_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """
+    Unpack a .zip archive and ingest every PDF inside as a separate indexed note.
+    Automatically ignores macOS __MACOSX metadata folders, hidden files, and non-PDFs.
+    """
+    course = db.scalar(select(Course).where(Course.id == course_id, Course.user_id == user.id))
+    if course is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found.")
+
+    raw_zip = await file.read()
+    if not raw_zip or not zipfile.is_zipfile(io.BytesIO(raw_zip)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is not a valid .zip archive.")
+
+    storage = PrivatePDFStorage()
+    uploaded: list[dict] = []
+    skipped: list[str] = []
+    saved_paths: list[str] = []
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            members = [m for m in zf.infolist() if not m.is_dir()]
+            if len(members) > 150:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Zip archive contains too many files (maximum 150).",
+                )
+
+            for info in members:
+                name = info.filename
+                parts = Path(name).parts
+                is_pdf = name.lower().endswith(".pdf")
+                is_img = is_image_filename(name)
+                if (
+                    "__MACOSX" in parts
+                    or any(p.startswith(".") for p in parts)
+                    or (not is_pdf and not is_img)
+                ):
+                    skipped.append(name)
+                    continue
+
+                if info.file_size > 100 * 1024 * 1024:
+                    skipped.append(f"{name} (over 100 MB)")
+                    continue
+
+                content = zf.read(info)
+                base_filename = Path(name).name
+                doc_title = Path(base_filename).stem.strip() or "Untitled Notes"
+
+                if is_img:
+                    try:
+                        content = convert_image_bytes_to_pdf(content, base_filename)
+                        base_filename = f"{doc_title}.pdf"
+                    except ValueError:
+                        skipped.append(name)
+                        continue
+                elif not content.lstrip().startswith(b"%PDF"):
+                    skipped.append(name)
+                    continue
+
+                doc = Document(user_id=user.id, course_id=course.id, title=doc_title)
+                db.add(doc)
+                db.flush()
+
+                version_id = uuid.uuid4()
+                rel_path, sha256, byte_size = storage.save_file(
+                    user.id, doc.id, version_id, content, source_format="pdf"
+                )
+                saved_paths.append(rel_path)
+
+                ver = DocumentVersion(
+                    id=version_id,
+                    document_id=doc.id,
+                    version_number=1,
+                    original_filename=base_filename,
+                    source_format="pdf",
+                    storage_path=rel_path,
+                    sha256=sha256,
+                    byte_size=byte_size,
+                )
+                db.add(ver)
+                db.flush()
+
+                gen = IndexGeneration(
+                    document_id=doc.id,
+                    document_version_id=ver.id,
+                    generation_number=1,
+                    status="pending",
+                )
+                db.add(gen)
+                db.flush()
+
+                job = enqueue_index_job(db, doc.id, gen.id)
+                uploaded.append({"title": doc_title, "document_id": str(doc.id), "job_id": str(job.id)})
+
+        if not uploaded:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No valid PDF or image files were found inside the uploaded .zip archive.",
+            )
+
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        for p in saved_paths:
+            storage.delete_file(p)
+        raise
+    except Exception as exc:
+        db.rollback()
+        for p in saved_paths:
+            storage.delete_file(p)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to unpack zip: {exc}")
+
+    return {"uploaded_count": len(uploaded), "uploaded": uploaded, "skipped": skipped}
 
 
 @router.post("/{document_id}/replace", response_model=DocumentUploadResponse)
@@ -311,6 +446,24 @@ def retry_document_indexing(
         job_id=job.id,
         generation_id=gen.id,
     )
+
+
+@router.patch("/{document_id}", response_model=DocumentResponse)
+def rename_document(
+    document_id: uuid.UUID,
+    payload: DocumentRenameRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    doc = _get_owned_document(db, user, document_id)
+    cleaned = payload.title.strip()
+    if not cleaned:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Title cannot be empty.")
+    doc.title = cleaned
+    doc.updated_at = _utcnow()
+    db.commit()
+    get_query_cache().invalidate_user(user.id)
+    return _serialize_document(db, doc)
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

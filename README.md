@@ -1,39 +1,47 @@
 # Notra
 
-**Local-first hybrid AI search for college lecture notes.**
+**100% local-first AI study workspace for college students.**
 
-> *"Find the explanation in my notes and show me where it came from."*
+> *"Add your notes as the semester goes on, generate professor-faithful study guides, cheat sheets, and mock exams, and paste any problem you're stuck on to see where it's explained in your notes."*
 
-Notra runs **100% locally on your laptop**—no cloud bills, no external AI API keys, and your notes never leave your computer. Drop in PDFs, PowerPoint decks (`.pptx`), or Markdown notes (`.md`), search by natural-language question or exact technical phrase, and jump straight to the exact highlighted page.
-
----
-
-## Key Features
-
-* **Hybrid AI Search (100% Local CPU)**
-  * **Lexical:** PostgreSQL Full-Text Search (`english` + `simple` weighted `tsvector` + `ts_rank_cd`).
-  * **Semantic:** `BAAI/bge-small-en-v1.5` (384-dim normalized embeddings) + `pgvector` cosine search.
-  * **Fusion & Reranking:** Reciprocal Rank Fusion (`k=60`) → `cross-encoder/ms-marco-MiniLM-L6-v2` reranker.
-  * **Exact Phrase Mode:** Punctuation-preserving literal matching (`O(log n)`, `x == 0` vs `x = 0`) with optional case sensitivity.
-* **Native Desktop PDF & Slide Experience (Electron + PDF.js)**
-  * Continuous smooth scrolling with lazy rendering for 400+ page textbooks.
-  * Selectable & copyable PDF text layer, emerald keyword highlighting on the page, and **`⌘F`** in-document find.
-  * **`⌘K`** global quick search from anywhere in the app.
-  * **Related Pages** strip at the bottom of the viewer powered by `pgvector` embeddings.
-* **Built for College Courses**
-  * Course sidebar with drag-and-drop PDF/PPTX/MD upload directly onto any course.
-  * Automatic semantic **Topics Covered** tags per document.
-  * **Pinned Notes** per course for exam review.
-  * **Mock Midterm / Final Generator:** Drop in past exam PDFs (and optional separate solution keys) to generate a clean printable **Mock Exam PDF** and a separate **Answer Key PDF** enriched with citations from your course notes.
-  * **Native macOS Apple Vision OCR:** Automatically OCRs scanned PDFs and handwritten iPad notes offline on macOS.
+Notra runs **completely locally on your MacBook**—no cloud accounts, no subscriptions, no API keys, and your notes never leave your laptop.
 
 ---
 
-## Quick Start
+## Core Exam Study Workflow
 
-### Option 1: MacBook / Desktop App (Recommended)
+1. **Collect Course Notes All Semester**
+   * Upload **PDFs**, **photos/scans** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.heic` — auto-converted to PDF + offline **macOS Apple Vision OCR**), or **`.zip` archives** (automatically unpacked into individual indexed notes).
+   * Drag & drop directly onto any course in the sidebar or the course upload dropzone.
+   * Sortable notes table (natural alphanumeric order, topics covered, upload date), inline note rename, quick title/topic filter, clickable semantic topic tags, and failed-index retry.
+2. **Generate Study Guides & 1-Sheet Cheat Sheets**
+   * Build a clean printable **Study Guide** (multi-page) or **Cheat Sheet** (dense 2-column, strictly ≤ 2 PDF pages = 1 sheet front & back) from your uploaded course notes.
+   * Attach optional **professor midterm/final review sheets** (PDF or photo) right alongside your notes.
+   * Publication-grade math rendering with real superscripts/subscripts and crisp 4× vector SVG stacked fractions (`d/dx`, `(f(x+h)-f(x))/h`, etc.).
+   * Preview generated PDFs right inside Notra or download with desktop notifications & `Show in Finder` toasts.
+3. **Generate a Mock Midterm or Final + Separate Answer Key**
+   * Drop in **at least 2 previous exams** (and optional separate solution keys) so Notra generates a matching **Mock Exam PDF** and separate **Answer Key PDF** grounded in your course notes.
+4. **Local AI Tutor (`notra-tutor`) with Streaming, Follow-Ups, SymPy & Vision**
+   * Paste any multi-line exam question (and optionally your own attempt) into the central search bar.
+   * **Full-page hybrid retrieval:** PostgreSQL FTS (`english` + `simple`) + `BAAI/bge-small-en-v1.5` (`pgvector`) + `cross-encoder/ms-marco-MiniLM-L6-v2` finds the exact pages in your notes and feeds the **full matched pages** to the local tutor.
+   * **Live streaming & follow-up threads:** Matched note pages appear immediately while the answer streams live token-by-token, followed by an inline follow-up bar (`"explain step 2 slower"`, `"give me a similar problem"`).
+   * **Local `SymPy` math verifier:** Automatically checks derivatives, integrals, limits, equations, factoring, and algebraic equivalence of your attempted answer (`✓ Math verified`).
+   * **Switch local models in Settings → Local AI:** Choose between **`notra-tutor` (Qwen2.5 3B)**, **`phi4-mini` (3.8B STEM)**, or **`gemma3:4b` (4B Vision)**—which inspects rendered PDF page images directly for graphs, diagrams, and handwritten math.
+5. **Continuous-Scroll Full-Page PDF Viewer & Themes**
+   * Smooth mouse-scroll viewer with lazy page rendering, selectable/copyable text layer, jump-to-page input, fit-to-width zoom, and theme-matched highlights.
+   * **9 curated themes** (Obsidian Green, Emerald Night, Sage Green, Amber Orange, Violet Purple, Cobalt Blue, Crimson Red, White on Black, Paper Light) plus an independent **High Contrast Mode** toggle.
 
-**Prerequisites:** Python 3.12+, Node.js 20+, and PostgreSQL with `pgvector` (on macOS: `brew install postgresql@18 pgvector`).
+---
+
+## Quick Start (macOS / Apple Silicon)
+
+**Prerequisites:** Python 3.12+, Node.js 20+, PostgreSQL 18 + `pgvector`, and Ollama:
+
+```bash
+brew install postgresql@18 pgvector ollama
+```
+
+Clone and run setup:
 
 ```bash
 git clone https://github.com/antiqstav/notra.git
@@ -42,39 +50,35 @@ chmod +x setup.sh
 ./setup.sh
 ```
 
-Then launch the native Electron app:
+Create the default local `notra-tutor` model in Ollama (runs comfortably on 8 GB Macs):
 
 ```bash
-./Launch\ Notra.command
-# or:
-npm --prefix desktop start
+ollama serve &
+ollama pull qwen2.5:3b
+ollama create notra-tutor -f backend/llm/Modelfile
 ```
 
-> On first launch, Notra downloads the two pinned open-source Hugging Face models (~225 MB total) once and caches them locally in `~/.cache/huggingface/hub/`. After that, everything works completely offline.
-
-### Option 2: Docker Compose (Web App)
+Build and install the standalone **`Notra.app`** macOS bundle (and `.dmg`):
 
 ```bash
-docker compose up --build
+npm --prefix desktop run build:mac
+ditto desktop/dist/mac-arm64/Notra.app /Applications/Notra.app
+open -a Notra
 ```
 
-* Frontend UI: `http://localhost:5173`
-* Backend API & OpenAPI docs: `http://localhost:8000/docs`
+Or launch directly via `./Launch\ Notra.command`.
+
+> On first search/upload, Notra downloads the two pinned open-source Hugging Face retrieval models (~225 MB total) once into `~/.cache/huggingface/hub/`. After that, everything runs 100% offline.
 
 ---
 
-## Architecture & Evaluation
+## Architecture & Tests
 
 * **Architecture & design decisions:** [`docs/DESIGN.md`](docs/DESIGN.md)
-* **44-query evaluation report** (`lexical_only` vs `semantic_only` vs `hybrid_no_rerank` vs `hybrid_rerank`): [`eval/EVALUATION_REPORT.md`](eval/EVALUATION_REPORT.md)
-* **Run tests:**
+* **44-query retrieval evaluation report:** [`eval/EVALUATION_REPORT.md`](eval/EVALUATION_REPORT.md)
+* **Run backend tests:**
   ```bash
   PYTHONPATH=backend backend/.venv/bin/pytest -v backend/tests/
-  ```
-* **Generate demo corpus & run evaluation:**
-  ```bash
-  backend/.venv/bin/python backend/scripts/generate_demo_corpus.py
-  backend/.venv/bin/python eval/run_eval.py
   ```
 
 ## License

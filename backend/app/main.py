@@ -9,11 +9,11 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.bookmarks import router as bookmarks_router
 from app.api.courses import auth_router, router as courses_router
 from app.api.documents import router as documents_router
 from app.api.exams import router as exams_router
 from app.api.search import router as search_router
+from app.api.settings_ai import router as ai_settings_router
 from app.config import get_settings
 from app.database import get_db
 from app.ml.models import ModelUnavailableError, get_model_registry
@@ -50,9 +50,9 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(courses_router)
     app.include_router(documents_router)
-    app.include_router(bookmarks_router)
     app.include_router(exams_router)
     app.include_router(search_router)
+    app.include_router(ai_settings_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health(db: Session = Depends(get_db)):

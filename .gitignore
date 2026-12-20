@@ -13,6 +13,7 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 desktop/dist/
+desktop/notra-config.json
 *.tsbuildinfo
 
 # Local private data & env

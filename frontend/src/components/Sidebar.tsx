@@ -1,5 +1,5 @@
 import { DragEvent, FormEvent, useState } from "react";
-import { createCourse, uploadDocument } from "../api/client";
+import { createCourse, uploadDocument, uploadZipBundle } from "../api/client";
 import { Course, DocumentItem } from "../types";
 
 interface SidebarProps {
@@ -36,17 +36,27 @@ export function Sidebar({
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
     let uploaded = 0;
+    let skipped = 0;
     for (const file of Array.from(files)) {
       try {
-        await uploadDocument(course.id, file);
-        uploaded += 1;
+        if (file.name.toLowerCase().endsWith(".zip")) {
+          const res = await uploadZipBundle(course.id, file);
+          uploaded += res.uploaded_count;
+          skipped += res.skipped?.length || 0;
+        } else {
+          await uploadDocument(course.id, file);
+          uploaded += 1;
+        }
       } catch {
-        // skip invalid file
+        skipped += 1;
       }
     }
     if (uploaded > 0) {
       await onRefresh();
-      onNotify?.(`Uploaded ${uploaded} note(s) to ${course.code}`);
+      const suffix = skipped > 0 ? ` · ${skipped} skipped` : "";
+      onNotify?.(`Uploaded ${uploaded} note(s) to ${course.code}${suffix}`);
+    } else if (skipped > 0) {
+      onNotify?.("Skipped unsupported file(s) — drop PDFs, photos, or .zip");
     }
   }
 
@@ -119,7 +129,6 @@ export function Sidebar({
             </svg>
             <span>Search</span>
           </span>
-          <kbd className="kbd-hint">⌘K</kbd>
         </button>
 
         <button

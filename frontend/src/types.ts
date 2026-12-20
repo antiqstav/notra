@@ -1,4 +1,13 @@
-export type ThemeId = "obsidian" | "emerald-night" | "light";
+export type ThemeId =
+  | "obsidian"
+  | "emerald-night"
+  | "sage"
+  | "orange"
+  | "purple"
+  | "blue"
+  | "red"
+  | "mono"
+  | "light";
 
 export interface UserProfile {
   id: string;
@@ -44,29 +53,6 @@ export interface DocumentItem {
   updated_at: string;
 }
 
-export interface PageWarning {
-  page_index: number;
-  page_number: number;
-  page_label: string | null;
-  extraction_status: string;
-  extraction_warning: string | null;
-}
-
-export interface DocumentDetail {
-  document: DocumentItem;
-  page_warnings: PageWarning[];
-}
-
-export type SearchMode = "smart" | "exact_phrase" | "lexical_only" | "semantic_only";
-
-export interface SupportingSpan {
-  chunk_id: string;
-  char_start: number;
-  char_end: number;
-  excerpt: string;
-  heading_context: string | null;
-}
-
 export interface SearchResultItem {
   document_id: string;
   document_version_id: string;
@@ -74,77 +60,76 @@ export interface SearchResultItem {
   chunk_id: string;
   document_title: string;
   course_id: string;
-  source_format?: string;
   page_index: number;
   page_number: number;
   page_label: string | null;
   heading_context: string | null;
   excerpt: string;
-  char_start: number;
-  char_end: number;
+  char_start: int_or_number;
+  char_end: int_or_number;
   viewer_url: string;
   relevance_label: "relevant" | "potentially_related";
-  supporting_span: SupportingSpan | null;
-  debug_scores: Record<string, number | null> | null;
 }
 
-export interface PipelineTimingsMs {
-  lexical_ms: number;
-  query_embedding_ms: number;
-  semantic_ms: number;
-  fusion_ms: number;
-  rerank_ms: number;
-  exact_phrase_ms: number;
-  total_ms: number;
-}
+type int_or_number = number;
 
-export interface SearchResponse {
-  query: string;
-  mode: SearchMode;
+export interface TutorSearchResponse {
+  question: string;
   results: SearchResultItem[];
-  degraded_mode: boolean;
-  degraded_reason: string | null;
-  cache_hit: boolean;
-  timings_ms: PipelineTimingsMs | null;
-  debug_metadata: Record<string, unknown> | null;
+  answer: string | null;
+  student_answer_feedback: string | null;
+  model_used: string | null;
+  vision_used?: boolean;
+  verified_math?: string | null;
+  tutor_warning: string | null;
 }
 
-export interface BookmarkItem {
+export interface FollowupTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface FollowupMessage {
+  id: string;
+  question: string;
+  answer: string;
+  streaming: boolean;
+  model_used?: string | null;
+  vision_used?: boolean;
+  verified_math?: string | null;
+  warning?: string | null;
+}
+
+export interface RecommendedAiModel {
+  id: string;
+  label: string;
+  size_label: string;
+  description: string;
+  vision: boolean;
+  installed: boolean;
+}
+
+export interface AiSettingsStatus {
+  running: boolean;
+  active_model: string;
+  model_ready: boolean;
+  is_vision: boolean;
+  recommended_models: RecommendedAiModel[];
+  installed_models: string[];
+  error?: string;
+}
+
+export interface StudyGuideItem {
   id: string;
   course_id: string;
-  document_id: string;
-  document_version_id: string;
-  document_title: string;
-  source_format: string;
-  page_index: number;
-  page_number: number;
-  page_label: string | null;
-  heading_context: string | null;
-  excerpt: string;
-  prompt_question: string | null;
+  course_code: string;
+  course_name: string;
+  exam_name: string;
+  guide_format: "study_guide" | "cheat_sheet";
+  extra_files: string[];
+  preview_text: string;
   created_at: string;
-}
-
-export interface RelatedPageItem {
-  document_id: string;
-  document_version_id: string;
-  document_title: string;
-  course_id: string;
-  source_format: string;
-  page_index: number;
-  page_number: number;
-  page_label: string | null;
-  heading_context: string | null;
-  excerpt: string;
-  similarity: number;
-}
-
-export interface ExtractedPageContent {
-  page_index: number;
-  page_number: number;
-  page_label: string | null;
-  canonical_text: string;
-  extraction_status: string;
+  pdf_url: string;
 }
 
 export interface MockExamItem {
@@ -153,6 +138,8 @@ export interface MockExamItem {
   course_code: string;
   course_name: string;
   exam_type: "midterm" | "final";
+  exam_number: number;
+  study_guide_id: string | null;
   question_count: number;
   source_files: string[];
   created_at: string;
