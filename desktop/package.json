@@ -21,8 +21,37 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "setup.html",
       "notra-config.json",
       "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend",
+        "to": "notra-core/backend",
+        "filter": [
+          "**/*",
+          "!.venv",
+          "!.venv/**",
+          "!**/__pycache__",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!tests",
+          "!tests/**",
+          "!scripts",
+          "!scripts/**",
+          "!app/ocr/notra-vision-ocr"
+        ]
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "notra-core/frontend/dist",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "scripts/bootstrap.sh",
+        "to": "notra-core/scripts/bootstrap.sh"
+      }
     ],
     "mac": {
       "icon": "assets/icon.icns",
@@ -31,14 +60,8 @@
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "target": [
-        {
-          "target": "dir",
-          "arch": ["arm64"]
-        },
-        {
-          "target": "dmg",
-          "arch": ["arm64"]
-        }
+        "dir",
+        "dmg"
       ]
     },
     "dmg": {

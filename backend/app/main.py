@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
+import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
@@ -71,7 +72,12 @@ def create_app() -> FastAPI:
         )
 
     # Serve built frontend SPA for the Electron desktop app & single-port local run
-    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    env_dist = os.environ.get("NOTRA_FRONTEND_DIST")
+    frontend_dist = (
+        Path(env_dist).resolve()
+        if env_dist
+        else Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    )
     if frontend_dist.is_dir():
         assets_dir = frontend_dist / "assets"
         if assets_dir.is_dir():

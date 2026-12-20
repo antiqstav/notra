@@ -15,6 +15,17 @@ contextBridge.exposeInMainWorld("notraDesktop", {
   },
 });
 
+contextBridge.exposeInMainWorld("notraSetup", {
+  checkEnv: () => ipcRenderer.invoke("notra:setup-check"),
+  startInApp: () => ipcRenderer.send("notra:setup-start"),
+  startInTerminal: () => ipcRenderer.send("notra:setup-terminal"),
+  onEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("notra:setup-event", listener);
+    return () => ipcRenderer.removeListener("notra:setup-event", listener);
+  },
+});
+
 window.addEventListener("DOMContentLoaded", () => {
   if (process.platform === "darwin") {
     document.documentElement.classList.add("is-electron-mac");

@@ -1,47 +1,111 @@
 const { app, BrowserWindow, Menu, ipcMain, Notification, session, shell } = require("electron");
 const { spawn, execFileSync } = require("child_process");
 const http = require("http");
+const os = require("os");
 const path = require("path");
 const fs = require("fs");
 
 const APP_URL = "http://127.0.0.1:8000";
 
-function resolveRepoRoot() {
-  if (process.env.NOTRA_WORKSPACE && fs.existsSync(process.env.NOTRA_WORKSPACE)) {
-    return process.env.NOTRA_WORKSPACE;
+function findFirstExisting(paths) {
+  for (const p of paths) {
+    if (p && fs.existsSync(p)) return p;
   }
+  return null;
+}
+
+function resolveRuntimeContext() {
+  // 1. Explicit env override
+  if (process.env.NOTRA_WORKSPACE && fs.existsSync(process.env.NOTRA_WORKSPACE)) {
+    return {
+      runtimeRoot: process.env.NOTRA_WORKSPACE,
+      sourceCore: process.env.NOTRA_WORKSPACE,
+      portableMode: false,
+    };
+  }
+
+  // 2. Developer workspace baked in during local dev build (only if it actually exists on this Mac)
   const configPath = path.join(__dirname, "notra-config.json");
   if (fs.existsSync(configPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      if (cfg.workspaceRoot && fs.existsSync(cfg.workspaceRoot)) {
-        return cfg.workspaceRoot;
+      if (
+        cfg.workspaceRoot &&
+        fs.existsSync(path.join(cfg.workspaceRoot, "backend", "app", "main.py"))
+      ) {
+        return {
+          runtimeRoot: cfg.workspaceRoot,
+          sourceCore: cfg.workspaceRoot,
+          portableMode: false,
+        };
       }
     } catch {
       // ignore malformed config
     }
   }
-  return path.resolve(__dirname, "..");
+
+  // 3. Running unpacked from repo via `npm --prefix desktop start`
+  if (!app.isPackaged) {
+    const repoRoot = path.resolve(__dirname, "..");
+    return {
+      runtimeRoot: repoRoot,
+      sourceCore: repoRoot,
+      portableMode: false,
+    };
+  }
+
+  // 4. Standalone / shared macOS app bundle (e.g. dragged from Notra.dmg on a friend's Mac)
+  const appSupportRoot = path.join(os.homedir(), "Library", "Application Support", "Notra");
+  const bundledCore = path.join(process.resourcesPath || "", "notra-core");
+  return {
+    runtimeRoot: appSupportRoot,
+    sourceCore: fs.existsSync(bundledCore) ? bundledCore : appSupportRoot,
+    portableMode: true,
+  };
 }
 
-const REPO_ROOT = resolveRepoRoot();
-const BACKEND_DIR = path.join(REPO_ROOT, "backend");
+const CTX = resolveRuntimeContext();
+const RUNTIME_ROOT = CTX.runtimeRoot;
+const SOURCE_CORE = CTX.sourceCore;
+const BACKEND_DIR = path.join(RUNTIME_ROOT, "backend");
 const VENV_BIN = path.join(BACKEND_DIR, ".venv", "bin");
 
 let backendProc = null;
 let workerProc = null;
 let ollamaProc = null;
+let setupProc = null;
+let setupPollTimer = null;
 let mainWindow = null;
 
 function enrichedEnv(extra = {}) {
   const basePath = process.env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin";
-  const brewPaths = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"];
+  const brewPaths = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"];
   const mergedPath = [...brewPaths, basePath].join(":");
   return {
     ...process.env,
     PATH: mergedPath,
     ...extra,
   };
+}
+
+function findBrewBin() {
+  return findFirstExisting(["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]);
+}
+
+function findBootstrapScript() {
+  return findFirstExisting([
+    path.join(SOURCE_CORE, "scripts", "bootstrap.sh"),
+    path.join(SOURCE_CORE, "desktop", "scripts", "bootstrap.sh"),
+    path.join(process.resourcesPath || "", "notra-core", "scripts", "bootstrap.sh"),
+    path.join(__dirname, "scripts", "bootstrap.sh"),
+  ]);
+}
+
+function isRuntimeConfigured() {
+  const hasUvicorn = fs.existsSync(path.join(VENV_BIN, "uvicorn"));
+  const hasBackend = fs.existsSync(path.join(BACKEND_DIR, "app", "main.py"));
+  const hasEnv = fs.existsSync(path.join(RUNTIME_ROOT, ".env"));
+  return hasUvicorn && hasBackend && hasEnv;
 }
 
 function isHttpReady(url) {
@@ -58,7 +122,7 @@ function isHttpReady(url) {
   });
 }
 
-async function waitForBackend(timeoutMs = 30000) {
+async function waitForBackend(timeoutMs = 35000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (await isHttpReady(`${APP_URL}/health`)) {
@@ -69,30 +133,42 @@ async function waitForBackend(timeoutMs = 30000) {
   return false;
 }
 
-function findFirstExisting(paths) {
-  for (const p of paths) {
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
-}
-
 function ensureLocalPostgres() {
   const pgCtl = findFirstExisting([
     "/opt/homebrew/opt/postgresql@18/bin/pg_ctl",
     "/usr/local/opt/postgresql@18/bin/pg_ctl",
   ]);
+  const pgIsReady = findFirstExisting([
+    "/opt/homebrew/opt/postgresql@18/bin/pg_isready",
+    "/usr/local/opt/postgresql@18/bin/pg_isready",
+  ]);
+  if (!pgCtl) return;
+
+  // If Postgres is already listening on 5433, nothing to start
+  if (pgIsReady) {
+    try {
+      execFileSync(pgIsReady, ["-h", "127.0.0.1", "-p", "5433"], { stdio: "ignore" });
+      return;
+    } catch {
+      // not running yet
+    }
+  }
+
+  const portableData = path.join(RUNTIME_ROOT, "pgdata");
   const pgData = findFirstExisting([
+    fs.existsSync(path.join(portableData, "PG_VERSION")) ? portableData : null,
     "/opt/homebrew/var/postgresql@18",
     "/usr/local/var/postgresql@18",
   ]);
-  if (!pgCtl || !pgData) return;
+  if (!pgData) return;
+
   try {
     execFileSync(pgCtl, ["-D", pgData, "status"], { stdio: "ignore" });
   } catch {
     try {
       execFileSync(
         pgCtl,
-        ["-D", pgData, "-o", "-p 5433", "-l", path.join(pgData, "notra.log"), "start"],
+        ["-D", pgData, "-o", "-p 5433 -k /tmp", "-l", path.join(pgData, "notra.log"), "start"],
         { stdio: "ignore" }
       );
     } catch {
@@ -126,8 +202,14 @@ async function ensureBackendAndWorker() {
   const alreadyUp = await isHttpReady(`${APP_URL}/health`);
   if (alreadyUp) return true;
 
+  const frontendDist = findFirstExisting([
+    path.join(RUNTIME_ROOT, "frontend", "dist"),
+    path.join(SOURCE_CORE, "frontend", "dist"),
+  ]);
+
   const env = enrichedEnv({
     PYTHONPATH: BACKEND_DIR,
+    ...(frontendDist ? { NOTRA_FRONTEND_DIST: frontendDist } : {}),
   });
 
   const uvicornBin = path.join(VENV_BIN, "uvicorn");
@@ -146,7 +228,7 @@ async function ensureBackendAndWorker() {
     backendProc = spawn(
       uvicornBin,
       ["app.main:app", "--host", "127.0.0.1", "--port", "8000"],
-      { cwd: REPO_ROOT, env, stdio: ["ignore", logFd, logFd] }
+      { cwd: RUNTIME_ROOT, env, stdio: ["ignore", logFd, logFd] }
     );
   }
 
@@ -154,11 +236,123 @@ async function ensureBackendAndWorker() {
     workerProc = spawn(
       pythonBin,
       ["-m", "app.worker.runner"],
-      { cwd: REPO_ROOT, env, stdio: ["ignore", logFd, logFd] }
+      { cwd: RUNTIME_ROOT, env, stdio: ["ignore", logFd, logFd] }
     );
   }
 
   return waitForBackend();
+}
+
+function sendSetupEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("notra:setup-event", payload);
+  }
+}
+
+async function transitionToApp() {
+  if (setupPollTimer) {
+    clearInterval(setupPollTimer);
+    setupPollTimer = null;
+  }
+  sendSetupEvent({ type: "done" });
+  const ready = await ensureBackendAndWorker();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (ready) {
+      mainWindow.loadURL(APP_URL);
+    } else {
+      mainWindow.loadURL(
+        splashHtml("Setup finished, but the local backend did not start. Please relaunch Notra.")
+      );
+    }
+  }
+}
+
+function runBootstrapInApp() {
+  if (setupProc) return;
+  const script = findBootstrapScript();
+  if (!script) {
+    sendSetupEvent({ type: "error", message: "Setup script missing from Notra bundle." });
+    return;
+  }
+
+  setupProc = spawn("/bin/bash", [script], {
+    env: enrichedEnv({
+      NOTRA_RUNTIME_ROOT: RUNTIME_ROOT,
+      NOTRA_SOURCE_CORE: SOURCE_CORE,
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const handleChunk = (chunk) => {
+    const lines = chunk.toString("utf8").split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      const stepMatch = line.match(/^@@STEP:(\d+):(.*)@@$/);
+      const progMatch = line.match(/^@@PROGRESS:(\d+)@@$/);
+      const errMatch = line.match(/^@@ERROR:(.*)@@$/);
+      if (stepMatch) {
+        sendSetupEvent({ type: "step", step: Number(stepMatch[1]), label: stepMatch[2] });
+      } else if (progMatch) {
+        sendSetupEvent({ type: "progress", percent: Number(progMatch[1]) });
+      } else if (errMatch) {
+        sendSetupEvent({ type: "error", message: errMatch[1] });
+      } else if (line !== "@@DONE@@") {
+        sendSetupEvent({ type: "log", line });
+      }
+    }
+  };
+
+  setupProc.stdout.on("data", handleChunk);
+  setupProc.stderr.on("data", handleChunk);
+
+  setupProc.on("close", (code) => {
+    setupProc = null;
+    if (code === 0 && isRuntimeConfigured()) {
+      transitionToApp();
+    } else {
+      sendSetupEvent({
+        type: "error",
+        message: "Setup did not finish cleanly (check details below and try again).",
+      });
+    }
+  });
+}
+
+function runBootstrapInTerminal() {
+  const script = findBootstrapScript();
+  if (!script) {
+    sendSetupEvent({ type: "error", message: "Setup script missing from Notra bundle." });
+    return;
+  }
+
+  // Write a tiny clickable helper script in /tmp so Terminal runs it cleanly without escaping headaches
+  const tmpCmd = path.join(os.tmpdir(), "notra-first-setup.command");
+  const content = `#!/usr/bin/env bash
+export NOTRA_RUNTIME_ROOT="${RUNTIME_ROOT}"
+export NOTRA_SOURCE_CORE="${SOURCE_CORE}"
+/bin/bash "${script}" --install-brew
+STATUS=$?
+if [ $STATUS -eq 0 ]; then
+  echo ""
+  echo "All done! Switching back to Notra..."
+  sleep 2
+else
+  echo ""
+  echo "Setup hit an error (code $STATUS). You can close this window and retry in Notra."
+  read -p "Press Enter to close..."
+fi
+`;
+  fs.writeFileSync(tmpCmd, content, { mode: 0o755 });
+  shell.openPath(tmpCmd);
+
+  if (setupPollTimer) clearInterval(setupPollTimer);
+  setupPollTimer = setInterval(() => {
+    const marker = path.join(RUNTIME_ROOT, ".setup-complete");
+    if (fs.existsSync(marker) && isRuntimeConfigured()) {
+      transitionToApp();
+    }
+  }, 2000);
 }
 
 function buildAppMenu() {
@@ -238,7 +432,7 @@ function splashHtml(statusText) {
     display: flex; align-items: center; justify-content: center;
     -webkit-app-region: drag; user-select: none;
   }
-  .wrap { text-align: center; }
+  .wrap { text-align: center; max-width: 420px; padding: 24px; }
   .mark {
     width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 16px;
     background: #0a120f; border: 1px solid rgba(52, 211, 153, 0.35);
@@ -247,7 +441,7 @@ function splashHtml(statusText) {
     box-shadow: 0 12px 34px rgba(16, 185, 129, 0.16);
   }
   .dot { color: #10b981; }
-  .msg { font-size: 13px; color: #9aa79f; letter-spacing: 0.01em; }
+  .msg { font-size: 13px; color: #9aa79f; letter-spacing: 0.01em; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -260,7 +454,7 @@ function splashHtml(statusText) {
   );
 }
 
-function createWindow(backendReady) {
+function createWindow(mode) {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -277,8 +471,10 @@ function createWindow(backendReady) {
     },
   });
 
-  if (backendReady) {
+  if (mode === "ready") {
     mainWindow.loadURL(APP_URL);
+  } else if (mode === "setup") {
+    mainWindow.loadFile(path.join(__dirname, "setup.html"));
   } else {
     mainWindow.loadURL(splashHtml("Starting local Notra engine…"));
   }
@@ -294,6 +490,14 @@ function createWindow(backendReady) {
 }
 
 function stopOwnedChildren() {
+  if (setupPollTimer) {
+    clearInterval(setupPollTimer);
+    setupPollTimer = null;
+  }
+  if (setupProc && !setupProc.killed) {
+    setupProc.kill("SIGTERM");
+    setupProc = null;
+  }
   if (workerProc && !workerProc.killed) {
     workerProc.kill("SIGTERM");
     workerProc = null;
@@ -322,6 +526,19 @@ if (!gotSingleInstanceLock) {
     }
   });
 }
+
+ipcMain.handle("notra:setup-check", () => ({
+  hasBrew: Boolean(findBrewBin()),
+  runtimeRoot: RUNTIME_ROOT,
+}));
+
+ipcMain.on("notra:setup-start", () => {
+  runBootstrapInApp();
+});
+
+ipcMain.on("notra:setup-terminal", () => {
+  runBootstrapInTerminal();
+});
 
 ipcMain.on("notra:notify", (_event, payload) => {
   if (!Notification.isSupported()) return;
@@ -380,29 +597,31 @@ app.whenReady().then(async () => {
   }
 
   const alreadyUp = await isHttpReady(`${APP_URL}/health`);
-  createWindow(alreadyUp);
-
-  if (!alreadyUp) {
+  if (alreadyUp) {
+    createWindow("ready");
+    ensureLocalPostgres();
+    ensureLocalOllama();
+  } else if (!isRuntimeConfigured()) {
+    createWindow("setup");
+  } else {
+    createWindow("splash");
     const ready = await ensureBackendAndWorker();
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (ready) {
         mainWindow.loadURL(APP_URL);
       } else {
-        mainWindow.loadURL(
-          splashHtml(
-            `Could not reach local backend at ${REPO_ROOT}. Run setup.sh or check PostgreSQL.`
-          )
-        );
+        mainWindow.loadFile(path.join(__dirname, "setup.html"));
       }
     }
-  } else {
-    ensureLocalPostgres();
-    ensureLocalOllama();
   }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      isHttpReady(`${APP_URL}/health`).then((up) => createWindow(up));
+      isHttpReady(`${APP_URL}/health`).then((up) => {
+        if (up) createWindow("ready");
+        else if (!isRuntimeConfigured()) createWindow("setup");
+        else createWindow("splash");
+      });
     }
   });
 });
